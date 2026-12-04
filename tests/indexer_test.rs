@@ -75,14 +75,22 @@ fn test_real_system_apps_scanning() {
     let config = AppsConfig::default();
     let apps = AppScanner::scan_all(&config);
     println!("本机已安装应用扫描结果条数: {}", apps.len());
-    assert!(!apps.is_empty(), "标准 Windows 系统中应能扫描到应用快捷方式或 UWP 应用");
+    assert!(
+        !apps.is_empty(),
+        "标准 Windows 系统中应能扫描到应用快捷方式或 UWP 应用"
+    );
 
     for app in apps.iter().take(5) {
-        println!("- 扫描到应用: {} ({:?}) [简拼: {}]", app.name, app.path, app.pinyin_abbr);
+        println!(
+            "- 扫描到应用: {} ({:?}) [简拼: {}]",
+            app.name, app.path, app.pinyin_abbr
+        );
     }
 
     // 验证包含终端 (Windows Terminal / 终端)
-    let found_terminal = apps.iter().find(|a| a.name == "终端" || a.name == "Windows Terminal");
+    let found_terminal = apps
+        .iter()
+        .find(|a| a.name == "终端" || a.name == "Windows Terminal");
     assert!(found_terminal.is_some(), "动态枚举中必须能扫描到终端应用");
     println!("成功检索到终端应用: {:?}", found_terminal.unwrap().name);
 }

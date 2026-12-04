@@ -1,19 +1,22 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::OnceLock;
-use windows::core::{Interface, HSTRING, PCWSTR};
+use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::SIZE;
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, DIB_RGB_COLORS, DeleteObject,
+    GetDC, GetDIBits, GetObjectW, ReleaseDC,
+};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{
-    SHCreateItemFromParsingName, IShellItem, IShellItemImageFactory, SHGetFileInfoW, SHFILEINFOW,
-    SHGFI_ICON, SHGFI_LARGEICON, SIIGBF_RESIZETOFIT,
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGetFileInfoW, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, CreateIconIndirect, LoadIconW, HICON, ICONINFO, IDI_SHIELD,
-    LR_DEFAULTCOLOR,
+    CreateIconFromResourceEx, CreateIconIndirect, GetIconInfo, HICON, ICONINFO, IDI_SHIELD,
+    LR_DEFAULTCOLOR, LoadIconW,
 };
+use windows::core::{HSTRING, Interface, PCWSTR};
 
 const ICON_PNG_FOLDER: &[u8] = include_bytes!("../../assets/icons/folder.png");
 const ICON_PNG_FILE: &[u8] = include_bytes!("../../assets/icons/file.png");
@@ -23,6 +26,8 @@ const ICON_PNG_WARN: &[u8] = include_bytes!("../../assets/icons/warn.png");
 const ICON_PNG_INFO: &[u8] = include_bytes!("../../assets/icons/info.png");
 
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<isize>>>> = OnceLock::new();
+static RENDER_IMAGE_CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<gpui_kit::RenderImage>>>>> =
+    OnceLock::new();
 static FOLDER_ICON: OnceLock<Option<isize>> = OnceLock::new();
 static FILE_ICON: OnceLock<Option<isize>> = OnceLock::new();
 static ERROR_ICON: OnceLock<Option<isize>> = OnceLock::new();
@@ -49,11 +54,21 @@ pub fn get_icon_by_ref(ref_id: &str) -> Option<HICON> {
         "success" | "ok" | "done" => return get_success_icon(),
         "warn" | "warning" | "alert" => return get_warn_icon(),
         "info" | "hint" | "tip" => return get_info_icon(),
-        "calc" | "calculator" => return get_icon_for_path(r"C:\Windows\System32\calc.exe").or_else(get_file_icon),
-        "terminal" | "cmd" | "console" => return get_icon_for_path(r"C:\Windows\System32\cmd.exe").or_else(get_file_icon),
-        "settings" | "config" => return get_icon_for_path(r"C:\Windows\System32\control.exe").or_else(get_file_icon),
-        "notepad" | "text" | "edit" => return get_icon_for_path(r"C:\Windows\System32\notepad.exe").or_else(get_file_icon),
-        "shield" => unsafe { return LoadIconW(None, IDI_SHIELD).ok(); },
+        "calc" | "calculator" => {
+            return get_icon_for_path(r"C:\Windows\System32\calc.exe").or_else(get_file_icon);
+        }
+        "terminal" | "cmd" | "console" => {
+            return get_icon_for_path(r"C:\Windows\System32\cmd.exe").or_else(get_file_icon);
+        }
+        "settings" | "config" => {
+            return get_icon_for_path(r"C:\Windows\System32\control.exe").or_else(get_file_icon);
+        }
+        "notepad" | "text" | "edit" => {
+            return get_icon_for_path(r"C:\Windows\System32\notepad.exe").or_else(get_file_icon);
+        }
+        "shield" => unsafe {
+            return LoadIconW(None, IDI_SHIELD).ok();
+        },
         _ => {}
     }
 
@@ -248,7 +263,9 @@ fn extract_uwp_hicon(path: &str) -> Option<HICON> {
         let hpath = HSTRING::from(path);
         let item: IShellItem = SHCreateItemFromParsingName(&hpath, None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
-        let hbitmap = factory.GetImage(SIZE { cx: 32, cy: 32 }, SIIGBF_RESIZETOFIT).ok()?;
+        let hbitmap = factory
+            .GetImage(SIZE { cx: 32, cy: 32 }, SIIGBF_RESIZETOFIT)
+            .ok()?;
 
         let mask = CreateBitmap(32, 32, 1, 1, None);
         let icon_info = ICONINFO {
@@ -263,5 +280,165 @@ fn extract_uwp_hicon(path: &str) -> Option<HICON> {
         let _ = DeleteObject(mask);
         let _ = DeleteObject(hbitmap);
         hicon
+    }
+}
+
+/// 将图标引用 (路径 / 内置名称 / 插件缓存 ref) 转换为 GPUI 可直接渲染的位图。
+///
+/// 结果按引用字符串缓存，避免每帧重复走 Shell / GDI 抽取。
+pub fn get_render_image_by_ref(ref_id: &str) -> Option<Arc<gpui_kit::RenderImage>> {
+    if ref_id.is_empty() {
+        return None;
+    }
+
+    let cache = RENDER_IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(cached) = cache.lock().get(ref_id) {
+        return cached.clone();
+    }
+
+    let image = get_icon_by_ref(ref_id).and_then(hicon_to_render_image);
+    cache.lock().insert(ref_id.to_string(), image.clone());
+    image
+}
+
+/// 将 HICON 解码为 BGRA 像素并包装为 GPUI RenderImage。
+fn hicon_to_render_image(hicon: HICON) -> Option<Arc<gpui_kit::RenderImage>> {
+    let (width, height, pixels) = unsafe { hicon_to_bgra(hicon)? };
+    let buffer = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
+    let frame = image::Frame::new(buffer);
+    Some(Arc::new(gpui_kit::RenderImage::new([frame])))
+}
+
+unsafe fn hicon_to_bgra(hicon: HICON) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        GetIconInfo(hicon, &mut info).ok()?;
+
+        let result = if !info.hbmColor.is_invalid() {
+            color_bitmap_to_bgra(info.hbmColor, info.hbmMask)
+        } else {
+            None
+        };
+
+        if !info.hbmColor.is_invalid() {
+            let _ = DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.is_invalid() {
+            let _ = DeleteObject(info.hbmMask);
+        }
+
+        result
+    }
+}
+
+unsafe fn color_bitmap_to_bgra(
+    hbm_color: windows::Win32::Graphics::Gdi::HBITMAP,
+    hbm_mask: windows::Win32::Graphics::Gdi::HBITMAP,
+) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let mut bitmap = BITMAP::default();
+        if GetObjectW(
+            hbm_color,
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bitmap as *mut _ as *mut _),
+        ) == 0
+        {
+            return None;
+        }
+
+        let width = bitmap.bmWidth.max(1) as u32;
+        let height = bitmap.bmHeight.max(1) as u32;
+        let hdc = GetDC(None);
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            hdc,
+            hbm_color,
+            0,
+            height,
+            Some(pixels.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        if lines == 0 {
+            let _ = ReleaseDC(None, hdc);
+            return None;
+        }
+
+        // 部分旧版图标不带 Alpha 通道，此时借助 1bpp AND 掩码恢复透明区域。
+        if !pixels.chunks_exact(4).any(|pixel| pixel[3] != 0) {
+            if let Some(mask) = read_mask_bits(hdc, hbm_mask, width, height) {
+                for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                    pixel[3] = if mask[index] { 0 } else { 255 };
+                }
+            }
+        }
+
+        let _ = ReleaseDC(None, hdc);
+        Some((width, height, pixels))
+    }
+}
+
+unsafe fn read_mask_bits(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    hbm_mask: windows::Win32::Graphics::Gdi::HBITMAP,
+    width: u32,
+    height: u32,
+) -> Option<Vec<bool>> {
+    unsafe {
+        if hbm_mask.is_invalid() {
+            return None;
+        }
+
+        let stride = ((width as usize + 31) / 32) * 4;
+        let mut bits = vec![0u8; stride * height as usize];
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 1,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let lines = GetDIBits(
+            hdc,
+            hbm_mask,
+            0,
+            height,
+            Some(bits.as_mut_ptr() as *mut _),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        if lines == 0 {
+            return None;
+        }
+
+        let mut mask = Vec::with_capacity((width * height) as usize);
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let byte = bits[y * stride + x / 8];
+                let transparent = (byte >> (7 - (x % 8))) & 1 == 1;
+                mask.push(transparent);
+            }
+        }
+        Some(mask)
     }
 }

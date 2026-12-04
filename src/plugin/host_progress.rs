@@ -1,5 +1,5 @@
 use crate::ui::progress::{
-    close_global_progress, show_global_progress, update_global_progress, ProgressBar,
+    ProgressBar, close_global_progress, show_global_progress, update_global_progress,
 };
 use rquickjs::function::Opt;
 use rquickjs::{Ctx, Function, Object};
@@ -29,24 +29,18 @@ pub fn register_progress<'js>(
             let handle_obj = Object::new(ctx.clone())?;
 
             let pb_up = pb.clone();
-            let update_fn = Function::new(
-                ctx.clone(),
-                move |pct: u32, msg: Opt<String>| {
-                    pb_up.update(pct, msg.0.as_deref());
-                    Ok::<_, rquickjs::Error>(())
-                },
-            )?;
+            let update_fn = Function::new(ctx.clone(), move |pct: u32, msg: Opt<String>| {
+                pb_up.update(pct, msg.0.as_deref());
+                Ok::<_, rquickjs::Error>(())
+            })?;
             handle_obj.set("update", update_fn.clone())?;
             handle_obj.set("set", update_fn)?;
 
             let pb_close = pb.clone();
-            let close_fn = Function::new(
-                ctx.clone(),
-                move || {
-                    pb_close.close();
-                    Ok::<_, rquickjs::Error>(())
-                },
-            )?;
+            let close_fn = Function::new(ctx.clone(), move || {
+                pb_close.close();
+                Ok::<_, rquickjs::Error>(())
+            })?;
             handle_obj.set("close", close_fn)?;
 
             Ok(handle_obj)
@@ -68,24 +62,18 @@ pub fn register_progress<'js>(
     progress_obj.set("show", show_fn.clone())?;
 
     // launcher.progress.update(percent, message?)
-    let update_fn = Function::new(
-        ctx.clone(),
-        |pct: u32, msg: Opt<String>| {
-            update_global_progress(pct, msg.0.as_deref());
-            Ok::<_, rquickjs::Error>(())
-        },
-    )?;
+    let update_fn = Function::new(ctx.clone(), |pct: u32, msg: Opt<String>| {
+        update_global_progress(pct, msg.0.as_deref());
+        Ok::<_, rquickjs::Error>(())
+    })?;
     progress_obj.set("update", update_fn.clone())?;
     progress_obj.set("set", update_fn.clone())?;
 
     // launcher.progress.close()
-    let close_fn = Function::new(
-        ctx.clone(),
-        || {
-            close_global_progress();
-            Ok::<_, rquickjs::Error>(())
-        },
-    )?;
+    let close_fn = Function::new(ctx.clone(), || {
+        close_global_progress();
+        Ok::<_, rquickjs::Error>(())
+    })?;
     progress_obj.set("close", close_fn.clone())?;
 
     // 挂载至 launcher.progress 与 app.progress

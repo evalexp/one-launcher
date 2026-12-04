@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
-use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_NOCLOSEPROCESS};
+use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -72,8 +72,16 @@ pub fn run_batch(
         .unwrap_or_default()
         .as_millis();
     let temp_dir = std::env::temp_dir();
-    let bat_path = temp_dir.join(format!("one_launcher_batch_{}_{}.cmd", std::process::id(), now));
-    let out_path = temp_dir.join(format!("one_launcher_batch_{}_{}.out", std::process::id(), now));
+    let bat_path = temp_dir.join(format!(
+        "one_launcher_batch_{}_{}.cmd",
+        std::process::id(),
+        now
+    ));
+    let out_path = temp_dir.join(format!(
+        "one_launcher_batch_{}_{}.out",
+        std::process::id(),
+        now
+    ));
 
     let mut script = String::from("@echo off\r\nchcp 65001 >nul\r\n");
     if let Some(dir) = cwd {
@@ -372,7 +380,12 @@ pub fn register_process<'js>(
                 let (mut code, mut stdout, mut stderr, mut success) = match output {
                     Ok(out) => {
                         let c = out.status.code().unwrap_or(-1);
-                        (c, decode_output(&out.stdout), decode_output(&out.stderr), out.status.success())
+                        (
+                            c,
+                            decode_output(&out.stdout),
+                            decode_output(&out.stderr),
+                            out.status.success(),
+                        )
                     }
                     Err(e) => (-1, String::new(), e.to_string(), false),
                 };
@@ -525,23 +538,20 @@ pub fn register_process<'js>(
     )?;
 
     // 3. launcher.shell.spawn(command: string, args?: string[]) -> boolean (脱机启动后台程序)
-    let spawn_fn = Function::new(
-        ctx.clone(),
-        |command: String, args: Opt<Value<'js>>| {
-            let mut cmd = Command::new(&command);
-            cmd.creation_flags(CREATE_NO_WINDOW);
+    let spawn_fn = Function::new(ctx.clone(), |command: String, args: Opt<Value<'js>>| {
+        let mut cmd = Command::new(&command);
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
-            if let Some(val) = args.0 {
-                if let Some(arr) = val.as_array() {
-                    for item in arr.iter::<String>().flatten() {
-                        cmd.arg(item);
-                    }
+        if let Some(val) = args.0 {
+            if let Some(arr) = val.as_array() {
+                for item in arr.iter::<String>().flatten() {
+                    cmd.arg(item);
                 }
             }
+        }
 
-            cmd.spawn().is_ok()
-        },
-    )?;
+        cmd.spawn().is_ok()
+    })?;
 
     // 绑定到 shell
     shell.set("exec", exec_fn.clone())?;

@@ -2,7 +2,7 @@ pub mod model;
 pub mod template;
 
 pub use model::{
-    AppearanceConfig, AppConfig, AppsConfig, GeneralConfig, LogConfig, NetworkConfig, PluginConfig,
+    AppConfig, AppearanceConfig, AppsConfig, GeneralConfig, LogConfig, NetworkConfig, PluginConfig,
 };
 
 use parking_lot::RwLock;
@@ -13,13 +13,13 @@ use std::sync::Arc;
 use tracing::info;
 
 #[cfg(windows)]
-use windows::core::{HSTRING, PCWSTR};
-#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 #[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+#[cfg(windows)]
+use windows::core::{HSTRING, PCWSTR};
 
 /// 配置管理器，管理全局配置的生命周期与手动重载
 #[derive(Clone)]
@@ -67,11 +67,10 @@ impl ConfigManager {
 
     /// 从指定磁盘路径读取并解析 TOML 配置
     pub fn read_config_from_file(path: &Path) -> Result<AppConfig, String> {
-        let content = fs::read_to_string(path)
-            .map_err(|e| format!("读取文件失败 ({:?}): {}", path, e))?;
+        let content =
+            fs::read_to_string(path).map_err(|e| format!("读取文件失败 ({:?}): {}", path, e))?;
 
-        toml::from_str::<AppConfig>(&content)
-            .map_err(|e| format!("解析 TOML 语法失败: {}", e))
+        toml::from_str::<AppConfig>(&content).map_err(|e| format!("解析 TOML 语法失败: {}", e))
     }
 
     /// 使用系统外部默认编辑器打开配置文件供用户编辑

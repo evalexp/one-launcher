@@ -5,7 +5,8 @@ use std::fs;
 
 #[test]
 fn test_plugin_strict_lifecycle_and_default_config() {
-    let temp_dir = std::env::temp_dir().join(format!("one_launcher_plugin_test_{}", std::process::id()));
+    let temp_dir =
+        std::env::temp_dir().join(format!("one_launcher_plugin_test_{}", std::process::id()));
     let _ = fs::create_dir_all(&temp_dir);
 
     // 1. 创建合规插件 (包含 metadata, default_config, on_query, on_select)
@@ -86,7 +87,10 @@ fn test_plugin_strict_lifecycle_and_default_config() {
     let mgr = PluginManager::init(&plugins);
 
     // 验证不合规插件没有被加载
-    assert!(mgr.match_prefix("bad: hello").is_none(), "缺少 on_select 的插件必须拒绝加载");
+    assert!(
+        mgr.match_prefix("bad: hello").is_none(),
+        "缺少 on_select 的插件必须拒绝加载"
+    );
 
     // 验证合规插件正常加载并响应
     let matched = mgr.match_prefix("test: 5");
@@ -106,7 +110,10 @@ fn test_plugin_strict_lifecycle_and_default_config() {
 
 #[test]
 fn test_plugin_context_isolation_and_shared_launcher_apis() {
-    let temp_dir = std::env::temp_dir().join(format!("one_launcher_isolation_test_{}", std::process::id()));
+    let temp_dir = std::env::temp_dir().join(format!(
+        "one_launcher_isolation_test_{}",
+        std::process::id()
+    ));
     let _ = fs::create_dir_all(&temp_dir);
 
     // 插件 A: 具有独立 config a_val = 111, 定义全局变量 leak_test = "plugin_A"
@@ -170,22 +177,28 @@ fn test_plugin_context_isolation_and_shared_launcher_apis() {
     fs::write(p_b_dir.join("index.js"), code_b).unwrap();
 
     let mut plugins = HashMap::new();
-    plugins.insert("p_a".to_string(), PluginConfig {
-        enabled: true,
-        prefix: "a:".to_string(),
-        name: "插件A".to_string(),
-        path: Some(p_a_dir),
-        entry: "index.js".to_string(),
-        config: toml::Table::new(),
-    });
-    plugins.insert("p_b".to_string(), PluginConfig {
-        enabled: true,
-        prefix: "b:".to_string(),
-        name: "插件B".to_string(),
-        path: Some(p_b_dir),
-        entry: "index.js".to_string(),
-        config: toml::Table::new(),
-    });
+    plugins.insert(
+        "p_a".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "a:".to_string(),
+            name: "插件A".to_string(),
+            path: Some(p_a_dir),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+    plugins.insert(
+        "p_b".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "b:".to_string(),
+            name: "插件B".to_string(),
+            path: Some(p_b_dir),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
 
     let mgr = PluginManager::init(&plugins);
 
@@ -218,7 +231,8 @@ fn test_search_result_item_badge() {
         badge: "文件夹".to_string(),
         payload: String::new(),
     };
-    let res_folder = SearchResultItem::from_plugin("Everything 全盘搜索", "everything", folder_item);
+    let res_folder =
+        SearchResultItem::from_plugin("Everything 全盘搜索", "everything", folder_item);
     assert_eq!(res_folder.badge, "文件夹");
 
     // 2. 文件结果

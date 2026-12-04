@@ -1,18 +1,18 @@
 use tracing::{error, info, warn};
-use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, Ellipse, FillRect, Polygon, PS_SOLID, SelectObject,
+    DeleteDC, DeleteObject, Ellipse, FillRect, PS_SOLID, Polygon, SelectObject,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    LoadIconW, SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_USER,
+    HICON, ICONINFO, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, SetForegroundWindow,
+    TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_USER,
 };
+use windows::core::{HSTRING, PCWSTR};
 
 pub const WM_TRAYICON: u32 = WM_USER + 100;
 
@@ -72,7 +72,9 @@ impl TrayIcon {
                 if is_custom {
                     let _ = DestroyIcon(hicon);
                 }
-                return Err("向系统通知区域注册托盘图标失败 (Shell_NotifyIconW NIM_ADD 拒绝)".to_string());
+                return Err(
+                    "向系统通知区域注册托盘图标失败 (Shell_NotifyIconW NIM_ADD 拒绝)".to_string(),
+                );
             }
 
             info!("系统托盘图标注册成功");
@@ -98,8 +100,18 @@ impl TrayIcon {
             let reload_text = HSTRING::from("重载配置 (&R)");
             let exit_text = HSTRING::from("退出 OneLauncher (&X)");
 
-            let _ = AppendMenuW(hmenu, MF_STRING, ID_TRAY_EDIT_CONFIG, PCWSTR(edit_text.as_ptr()));
-            let _ = AppendMenuW(hmenu, MF_STRING, ID_TRAY_RELOAD_CONFIG, PCWSTR(reload_text.as_ptr()));
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                ID_TRAY_EDIT_CONFIG,
+                PCWSTR(edit_text.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                ID_TRAY_RELOAD_CONFIG,
+                PCWSTR(reload_text.as_ptr()),
+            );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, ID_TRAY_EXIT, PCWSTR(exit_text.as_ptr()));
 
@@ -135,14 +147,21 @@ impl TrayIcon {
 
             // 背景填黑作为透明基底
             let bg_brush = CreateSolidBrush(COLORREF(0x00000000));
-            let full_rect = RECT { left: 0, top: 0, right: size, bottom: size };
+            let full_rect = RECT {
+                left: 0,
+                top: 0,
+                right: size,
+                bottom: size,
+            };
             FillRect(mem_dc, &full_rect, bg_brush);
             let _ = DeleteObject(bg_brush);
 
             // 1. 绘制外部聚焦透镜圆环 (低饱和深空灰白微光 #94A3B8, 2px 宽)
             let ring_pen = CreatePen(PS_SOLID, 2, COLORREF(0x00B8A394));
             let old_pen = SelectObject(mem_dc, ring_pen);
-            let null_brush = windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH);
+            let null_brush = windows::Win32::Graphics::Gdi::GetStockObject(
+                windows::Win32::Graphics::Gdi::NULL_BRUSH,
+            );
             let old_brush = SelectObject(mem_dc, null_brush);
 
             let _ = Ellipse(mem_dc, 3, 3, 29, 29);
@@ -153,7 +172,9 @@ impl TrayIcon {
             // 2. 绘制核心 "1" (The One: 纯净冰魄银白 #F8FAFC)
             let one_brush = CreateSolidBrush(COLORREF(0x00FCFAF8));
             let old_brush = SelectObject(mem_dc, one_brush);
-            let null_pen = windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::NULL_PEN);
+            let null_pen = windows::Win32::Graphics::Gdi::GetStockObject(
+                windows::Win32::Graphics::Gdi::NULL_PEN,
+            );
             let old_pen = SelectObject(mem_dc, null_pen);
 
             // 几何 "1" 的利落切角与立柱点阵
@@ -179,13 +200,7 @@ impl TrayIcon {
 
             // 准备透明掩码 (全 0 初始化，表示透明度由颜色缓冲主导)
             let mask_bits = vec![0u8; ((size * size) / 8) as usize];
-            let mask_bmp = CreateBitmap(
-                size,
-                size,
-                1,
-                1,
-                Some(mask_bits.as_ptr() as *const _),
-            );
+            let mask_bmp = CreateBitmap(size, size, 1, 1, Some(mask_bits.as_ptr() as *const _));
 
             SelectObject(mem_dc, old_bmp);
             let _ = DeleteDC(mem_dc);

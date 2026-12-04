@@ -1,8 +1,8 @@
 use tracing::info;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, MOD_WIN,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey,
 };
 
 pub const DEFAULT_HOTKEY_ID: i32 = 0x1001;
@@ -56,8 +56,12 @@ pub fn register_global_hotkey(hwnd: HWND, hotkey_str: &str) -> Result<(), String
         // 先注销原有热键
         let _ = UnregisterHotKey(hwnd, DEFAULT_HOTKEY_ID);
 
-        RegisterHotKey(hwnd, DEFAULT_HOTKEY_ID, modifiers, vk)
-            .map_err(|e| format!("注册全局热键 '{}' 失败 (可能被其他程序占用): {}", hotkey_str, e))?;
+        RegisterHotKey(hwnd, DEFAULT_HOTKEY_ID, modifiers, vk).map_err(|e| {
+            format!(
+                "注册全局热键 '{}' 失败 (可能被其他程序占用): {}",
+                hotkey_str, e
+            )
+        })?;
 
         info!("注册全局热键: {}", hotkey_str);
         Ok(())

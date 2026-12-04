@@ -1,6 +1,6 @@
 use crate::indexer::model::AppItem;
-use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use fuzzy_matcher::skim::SkimMatcherV2;
 
 /// 匹配结果
 #[derive(Debug, Clone)]
@@ -27,12 +27,7 @@ impl AppMatcher {
     }
 
     /// 对应用程序列表进行智能评分加权与模糊排序
-    pub fn match_apps<'a>(
-        &self,
-        apps: &'a [AppItem],
-        query: &str,
-        limit: usize,
-    ) -> Vec<AppItem> {
+    pub fn match_apps<'a>(&self, apps: &'a [AppItem], query: &str, limit: usize) -> Vec<AppItem> {
         let q = query.trim().to_lowercase();
         if q.is_empty() {
             return apps.iter().take(limit).cloned().collect();

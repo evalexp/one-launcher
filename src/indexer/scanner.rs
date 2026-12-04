@@ -5,12 +5,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::info;
-use windows::core::HSTRING;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName,
     SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
+use windows::core::HSTRING;
 
 pub struct AppScanner;
 
@@ -106,9 +106,10 @@ impl AppScanner {
 
             // 检查排除黑名单
             let path_str = path.to_string_lossy();
-            let is_excluded = config.exclude_patterns.iter().any(|pattern| {
-                file_stem.contains(pattern) || path_str.contains(pattern)
-            });
+            let is_excluded = config
+                .exclude_patterns
+                .iter()
+                .any(|pattern| file_stem.contains(pattern) || path_str.contains(pattern));
 
             if is_excluded {
                 continue;
@@ -143,8 +144,12 @@ impl AppScanner {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let apps_folder_name = HSTRING::from("shell:AppsFolder");
-            if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&apps_folder_name, None) {
-                if let Ok(enum_items) = folder_item.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) {
+            if let Ok(folder_item) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(&apps_folder_name, None)
+            {
+                if let Ok(enum_items) =
+                    folder_item.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems)
+                {
                     let mut item_arr: [Option<IShellItem>; 32] = Default::default();
                     loop {
                         let mut fetched = 0;
@@ -158,16 +163,21 @@ impl AppScanner {
                                 let name = match item.GetDisplayName(SIGDN_NORMALDISPLAY) {
                                     Ok(pw) => {
                                         let s = pw.to_string().unwrap_or_default();
-                                        windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
+                                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                                            pw.0 as *const _,
+                                        ));
                                         s
                                     }
                                     Err(_) => continue,
                                 };
 
-                                let aumid = match item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) {
+                                let aumid = match item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)
+                                {
                                     Ok(pw) => {
                                         let s = pw.to_string().unwrap_or_default();
-                                        windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
+                                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                                            pw.0 as *const _,
+                                        ));
                                         s
                                     }
                                     Err(_) => continue,

@@ -1,12 +1,12 @@
 use rquickjs::function::Opt;
 use rquickjs::{Ctx, Function, Object};
 use std::path::PathBuf;
-use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, PostMessageW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, MB_TOPMOST, WM_COMMAND,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    MessageBoxW, PostMessageW, WM_COMMAND,
 };
+use windows::core::{HSTRING, PCWSTR};
 
 /// 向 QuickJS 全局 launcher 对象挂载 app 模块 (launcher.app) 及系统级弹窗能力
 pub fn register_app<'js>(

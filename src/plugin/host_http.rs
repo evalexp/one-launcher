@@ -33,8 +33,8 @@ pub fn perform_http_request(
     body: &[u8],
     timeout_ms: u32,
 ) -> Result<(u32, String, HashMap<String, String>, Vec<u8>), String> {
-    let mut client_builder = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms as u64));
+    let mut client_builder =
+        reqwest::blocking::Client::builder().timeout(Duration::from_millis(timeout_ms as u64));
 
     if let Some(proxy_url) = get_global_proxy() {
         let proxy = reqwest::Proxy::all(&proxy_url)
@@ -76,14 +76,12 @@ pub fn perform_http_request(
         builder = builder.body(body.to_vec());
     }
 
-    let resp = builder.send().map_err(|e| format!("HTTP 请求失败: {}", e))?;
+    let resp = builder
+        .send()
+        .map_err(|e| format!("HTTP 请求失败: {}", e))?;
 
     let status = resp.status().as_u16() as u32;
-    let status_text = resp
-        .status()
-        .canonical_reason()
-        .unwrap_or("OK")
-        .to_string();
+    let status_text = resp.status().canonical_reason().unwrap_or("OK").to_string();
 
     let mut resp_headers = HashMap::new();
     for (name, val) in resp.headers() {
@@ -128,7 +126,9 @@ fn build_js_response<'js>(
     // 注入 json() 解析方法: 读取 this.body 并调用 JSON.parse
     let json_fn = Function::new(
         ctx.clone(),
-        |ctx: Ctx<'js>, this: rquickjs::function::This<Object<'js>>| -> Result<Value<'js>, rquickjs::Error> {
+        |ctx: Ctx<'js>,
+         this: rquickjs::function::This<Object<'js>>|
+         -> Result<Value<'js>, rquickjs::Error> {
             let body_str: String = this.0.get("body")?;
             let json_obj: Object = ctx.globals().get("JSON")?;
             let parse_fn: Function = json_obj.get("parse")?;

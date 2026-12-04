@@ -2,7 +2,9 @@ export const metadata = {
   name: "Everything 全盘文件搜索",
   prefix: "fs:",
   default_config: {
-    max_results: 9,
+    // 单次查询最多返回的结果数，独立于 general.max_results。
+    // UI 默认只展示 general.max_results 条，超出部分可通过滚动查看。
+    max_results: 50,
   },
   dynamic_library: {
     Everything: {
@@ -79,8 +81,11 @@ export function on_query(input) {
   }
 
   const cfg = self.get_config();
-  const maxResults = (cfg && cfg.max_results) || 9;
-  const count = Math.min(total, maxResults);
+  const configured = Number(cfg && cfg.max_results);
+  const maxResults =
+    Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 50;
+  // 硬上限用于防止误配置导致一次性构造超大结果数组。
+  const count = Math.min(total, maxResults, 500);
   const items = [];
 
   for (let i = 0; i < count; i++) {
@@ -102,7 +107,9 @@ export function on_query(input) {
     });
   }
 
-  console.info(`搜索 '${input.trim()}' 命中 ${total} 条结果，当前展示 ${items.length} 条`);
+  console.info(
+    `搜索 '${input.trim()}' 命中 ${total} 条结果，单次返回上限 ${maxResults}，当前返回 ${items.length} 条`
+  );
 
   return items;
 }

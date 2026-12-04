@@ -4,10 +4,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tracing::info;
+use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::EnvFilter;
 
 /// 日志输出目标类型
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,15 +89,13 @@ pub fn init_logger(config: &LogConfig, config_file_path: &Path) -> Result<LogDes
 
     match destination {
         LogDestination::Std => {
-            let subscriber = tracing_subscriber::registry()
-                .with(env_filter)
-                .with(
-                    fmt::layer()
-                        .with_writer(std::io::stdout)
-                        .with_ansi(true)
-                        .with_target(true)
-                        .with_thread_ids(true),
-                );
+            let subscriber = tracing_subscriber::registry().with(env_filter).with(
+                fmt::layer()
+                    .with_writer(std::io::stdout)
+                    .with_ansi(true)
+                    .with_target(true)
+                    .with_thread_ids(true),
+            );
 
             let _ = subscriber.try_init();
             info!("日志已就绪，目标: std，级别: '{}'", config.level);
@@ -121,15 +119,13 @@ pub fn init_logger(config: &LogConfig, config_file_path: &Path) -> Result<LogDes
                 file: Arc::new(Mutex::new(file)),
             };
 
-            let subscriber = tracing_subscriber::registry()
-                .with(env_filter)
-                .with(
-                    fmt::layer()
-                        .with_writer(move || file_writer.clone())
-                        .with_ansi(false)
-                        .with_target(true)
-                        .with_thread_ids(true),
-                );
+            let subscriber = tracing_subscriber::registry().with(env_filter).with(
+                fmt::layer()
+                    .with_writer(move || file_writer.clone())
+                    .with_ansi(false)
+                    .with_target(true)
+                    .with_thread_ids(true),
+            );
 
             let _ = subscriber.try_init();
             info!(

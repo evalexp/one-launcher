@@ -1,6 +1,6 @@
-use crate::config::model::PluginConfig;
 use crate::config::ConfigManager;
-use crate::plugin::{PluginResultItem, PluginManager};
+use crate::config::model::PluginConfig;
+use crate::plugin::{PluginManager, PluginResultItem};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -255,16 +255,34 @@ pub fn print_results(
             "  \"plugin\": {{ \"id\": \"{}\", \"name\": \"{}\", \"prefix\": \"{}\" }},\n",
             plugin_id, plugin_name, prefix
         ));
-        json_str.push_str(&format!("  \"input\": \"{}\",\n", input.replace('"', "\\\"")));
+        json_str.push_str(&format!(
+            "  \"input\": \"{}\",\n",
+            input.replace('"', "\\\"")
+        ));
         json_str.push_str(&format!("  \"count\": {},\n", results.len()));
         json_str.push_str("  \"items\": [\n");
         for (i, item) in results.iter().enumerate() {
             json_str.push_str("    {\n");
-            json_str.push_str(&format!("      \"id\": \"{}\",\n", item.id.replace('"', "\\\"")));
-            json_str.push_str(&format!("      \"title\": \"{}\",\n", item.title.replace('"', "\\\"")));
-            json_str.push_str(&format!("      \"subtitle\": \"{}\",\n", item.subtitle.replace('"', "\\\"")));
-            json_str.push_str(&format!("      \"badge\": \"{}\",\n", item.badge.replace('"', "\\\"")));
-            json_str.push_str(&format!("      \"icon\": \"{}\",\n", item.icon.replace('"', "\\\"")));
+            json_str.push_str(&format!(
+                "      \"id\": \"{}\",\n",
+                item.id.replace('"', "\\\"")
+            ));
+            json_str.push_str(&format!(
+                "      \"title\": \"{}\",\n",
+                item.title.replace('"', "\\\"")
+            ));
+            json_str.push_str(&format!(
+                "      \"subtitle\": \"{}\",\n",
+                item.subtitle.replace('"', "\\\"")
+            ));
+            json_str.push_str(&format!(
+                "      \"badge\": \"{}\",\n",
+                item.badge.replace('"', "\\\"")
+            ));
+            json_str.push_str(&format!(
+                "      \"icon\": \"{}\",\n",
+                item.icon.replace('"', "\\\"")
+            ));
             let payload_fmt = if item.payload.starts_with('{') || item.payload.starts_with('[') {
                 item.payload.as_str()
             } else {
@@ -282,7 +300,10 @@ pub fn print_results(
         println!("============================================================================");
     } else {
         println!("======================== ONELAUNCHER RESULTS ========================");
-        println!("Plugin:   {} (id: {}, prefix: '{}')", plugin_name, plugin_id, prefix);
+        println!(
+            "Plugin:   {} (id: {}, prefix: '{}')",
+            plugin_name, plugin_id, prefix
+        );
         println!("Input:    \"{}\"", input);
         println!("Count:    {} item(s)", results.len());
         println!();

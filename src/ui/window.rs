@@ -3,50 +3,90 @@ use crate::hotkey::{register_global_hotkey, unregister_global_hotkey};
 use crate::indexer::AppIndexManager;
 use crate::plugin::PluginManager;
 use crate::tray::{
-    TrayIcon, ID_TRAY_EDIT_CONFIG, ID_TRAY_EXIT, ID_TRAY_RELOAD_CONFIG, WM_TRAYICON,
+    ID_TRAY_EDIT_CONFIG, ID_TRAY_EXIT, ID_TRAY_RELOAD_CONFIG, TrayIcon, WM_TRAYICON,
 };
+use crate::ui::icon_extractor::get_render_image_by_ref;
 use crate::ui::types::{SearchResultItem, SearchResultKind};
-use tracing::{info, warn};
-use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    Icon, IconName, Sizable, Size as ComponentSize, Theme, ThemeMode, h_flex, v_flex,
 };
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Bounds, Entity, FontWeight, KeyDownEvent, Rgba, ScrollStrategy, Subscription,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient, point, px, rgb, size,
+    uniform_list,
+};
+use parking_lot::Mutex;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
+use tracing::{debug, info, warn};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetTextExtentPoint32W, InvalidateRect,
-    SelectObject, SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
-};
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::GlobalLock;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_A, VK_BACK, VK_CONTROL, VK_DELETE,
-    VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP, VK_V,
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateCaret, CreateWindowExW, DefWindowProcW, DestroyCaret, DestroyWindow, DispatchMessageW,
-    DrawIconEx, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible,
-    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetCaretPos, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowCaret, ShowWindow,
-    TranslateMessage, DI_NORMAL, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFOCUS, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
+    IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
+    SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_CAPTION, WS_POPUP,
 };
+use windows::core::{HSTRING, PCWSTR};
 
-const WINDOW_CLASS_NAME: &str = "OneLauncher_MainWindow_Class";
-const INPUT_HEIGHT: i32 = 58;
-const ITEM_HEIGHT: i32 = 56;
-const FOOTER_HEIGHT: i32 = 28;
-const TIMER_PLUGIN_DEBOUNCE: usize = 1001;
-const WM_APP_PLUGIN_RESULTS: u32 = WM_USER + 101;
+const TRAY_HOST_CLASS_NAME: &str = "OneLauncher_TrayHost_Class";
+const WM_APP_RELOAD_HOTKEY: u32 = WM_USER + 200;
+const WM_APP_POSITION: u32 = WM_USER + 201;
+const WM_APP_SHOW: u32 = WM_USER + 202;
+const WM_APP_HIDE: u32 = WM_USER + 203;
 
-pub enum PluginWorkerTask {
+const WINDOW_PADDING: f32 = 0.0;
+const HEADER_HEIGHT: f32 = 42.0;
+const ROW_HEIGHT: f32 = 58.0;
+const ROW_INNER_HEIGHT: f32 = 52.0;
+const LIST_PADDING: f32 = 6.0;
+const EMPTY_STATE_HEIGHT: f32 = 64.0;
+const FOOTER_HEIGHT: f32 = 34.0;
+const DIVIDER_HEIGHT: f32 = 1.0;
+const CARD_RADIUS: f32 = 16.0;
+
+const COLOR_CARD_TOP: u32 = 0x1B1B21;
+const COLOR_CARD_BOTTOM: u32 = 0x121216;
+const COLOR_BORDER: u32 = 0x2A2A33;
+const COLOR_HOVER: u32 = 0x202027;
+const COLOR_TEXT: u32 = 0xE7E7EA;
+const COLOR_TEXT_BRIGHT: u32 = 0xFFFFFF;
+const COLOR_MUTED: u32 = 0x8B8B95;
+const COLOR_MUTED_BRIGHT: u32 = 0xB8B8C0;
+const COLOR_FAINT: u32 = 0x62626C;
+const COLOR_ACCENT: u32 = 0x38BDF8;
+const COLOR_ACCENT_2: u32 = 0x818CF8;
+const COLOR_APP_BADGE: u32 = 0x7DD3FC;
+const COLOR_FOLDER_BADGE: u32 = 0xFCD34D;
+const COLOR_PLUGIN_BADGE: u32 = 0x6EE7B7;
+
+/// 从托盘线程 / Win32 消息回调发送给 GPUI 主线程的指令
+enum UiEvent {
+    Toggle,
+    Hide,
+    ReloadConfig,
+    EditConfig,
+    Exit,
+}
+
+/// 发送给插件后台 Worker 的任务
+enum PluginWorkerTask {
     Query {
         request_id: u64,
         plugin_id: String,
@@ -62,7 +102,8 @@ pub enum PluginWorkerTask {
     },
 }
 
-pub enum PluginWorkerResponse {
+/// 插件后台 Worker 返回给 GPUI 主线程的响应
+enum PluginWorkerResponse {
     Prefixes(Vec<(String, String, String)>),
     Results {
         request_id: u64,
@@ -72,23 +113,917 @@ pub enum PluginWorkerResponse {
     },
 }
 
-pub struct LauncherWindowState {
-    hwnd: HWND,
+static UI_TX: OnceLock<async_channel::Sender<UiEvent>> = OnceLock::new();
+static LAUNCHER_HWND: AtomicIsize = AtomicIsize::new(0);
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAUNCHER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static LAUNCHER_WAS_FOREGROUND: AtomicBool = AtomicBool::new(false);
+static HIDE_ON_BLUR: AtomicBool = AtomicBool::new(true);
+static LAST_SHOWN_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon>>> = OnceLock::new();
+static HOTKEY_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn last_shown_at() -> &'static Mutex<Option<Instant>> {
+    LAST_SHOWN_AT.get_or_init(|| Mutex::new(None))
+}
+
+fn hotkey_text() -> &'static Mutex<String> {
+    HOTKEY_TEXT.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn send_ui_event(event: UiEvent) {
+    if let Some(tx) = UI_TX.get() {
+        let _ = tx.send_blocking(event);
+    }
+}
+
+/// 向托盘宿主窗口投递消息，避免在 GPUI 持有 App 可变借用时同步调用 Win32 窗口 API 造成重入。
+fn post_to_tray(msg: u32, wparam: usize, lparam: isize) {
+    let tray = TRAY_HWND.load(Ordering::Relaxed);
+    if tray != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(tray as *mut _), msg, WPARAM(wparam), LPARAM(lparam));
+        }
+    }
+}
+
+/// 移除 GPUI 默认的 caption 边框，使客户区与卡片严格重合；
+/// 同时关闭 DWM 的圆角、边框色与窗口阴影——它们都按矩形窗口绘制，
+/// 会在卡片圆角外侧露出方框状色差。圆角由卡片自身绘制。
+fn configure_launcher_chrome(hwnd: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let new_style = (style & !(WS_CAPTION.0 as isize)) | WS_POPUP.0 as isize;
+        if new_style != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+        }
+
+        let corner = DWMWCP_DONOTROUND;
+        let corner_result = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as _,
+            std::mem::size_of_val(&corner) as u32,
+        );
+
+        let ncrp = DWMNCRP_DISABLED;
+        let ncrp_result = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &ncrp as *const _ as _,
+            std::mem::size_of_val(&ncrp) as u32,
+        );
+
+        let border = DWMWA_COLOR_NONE;
+        let border_result = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const _ as _,
+            std::mem::size_of_val(&border) as u32,
+        );
+
+        debug!(
+            "启动器窗口外观: corner={:?} ncrp={:?} border={:?}",
+            corner_result, ncrp_result, border_result
+        );
+
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED
+                | SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+/// 从 GPUI 窗口获取原生 Win32 句柄
+fn hwnd_of(window: &Window) -> Option<HWND> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+/// 启动器主视图
+struct LauncherView {
     config_mgr: ConfigManager,
     app_indexer: AppIndexManager,
     plugin_prefixes: Vec<(String, String, String)>,
     tx_worker: crossbeam_channel::Sender<PluginWorkerTask>,
-    rx_worker: crossbeam_channel::Receiver<PluginWorkerResponse>,
-    tray: Option<TrayIcon>,
-    query: String,
+    input: Entity<InputState>,
     results: Vec<SearchResultItem>,
     selected_index: usize,
-    width: i32,
-    caret_x: i32,
     request_id: u64,
     pending_plugin_id: String,
     pending_plugin_name: String,
     pending_query: String,
+    loading: bool,
+    last_size: Option<(f32, f32)>,
+    scroll_handle: UniformListScrollHandle,
+    _input_subscription: Subscription,
+}
+
+impl LauncherView {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        config_mgr: ConfigManager,
+        app_indexer: AppIndexManager,
+        tx_response: async_channel::Sender<PluginWorkerResponse>,
+    ) -> Self {
+        let cfg = config_mgr.get();
+        let plugin_prefixes = extract_plugin_prefixes(&cfg.plugins);
+
+        let (tx_worker, rx_task) = crossbeam_channel::unbounded::<PluginWorkerTask>();
+        let worker_hwnd = TRAY_HWND.load(Ordering::Relaxed);
+        let initial_configs = cfg.plugins.clone();
+        let config_path = config_mgr.path().to_path_buf();
+
+        // 插件 Worker 独占后台线程：QuickJS、FFI 与磁盘 IO 不阻塞 GPUI 渲染线程。
+        std::thread::Builder::new()
+            .name("OneLauncher-PluginWorker".to_string())
+            .spawn(move || {
+                let mut manager = PluginManager::init_with_host(
+                    &initial_configs,
+                    worker_hwnd,
+                    Some(config_path.clone()),
+                );
+
+                let prefixes = collect_prefixes(&manager);
+                let _ = tx_response.send_blocking(PluginWorkerResponse::Prefixes(prefixes));
+
+                while let Ok(task) = rx_task.recv() {
+                    match task {
+                        PluginWorkerTask::Query {
+                            request_id,
+                            plugin_id,
+                            input,
+                        } => {
+                            let plugin_name = manager.get_plugin_name(&plugin_id);
+                            let items = manager.query(&plugin_id, &input);
+                            let _ = tx_response.send_blocking(PluginWorkerResponse::Results {
+                                request_id,
+                                plugin_id,
+                                plugin_name,
+                                items,
+                            });
+                        }
+                        PluginWorkerTask::Select {
+                            plugin_id,
+                            item_id,
+                            payload,
+                        } => {
+                            manager.select(&plugin_id, &item_id, &payload);
+                        }
+                        PluginWorkerTask::Reload { configs } => {
+                            manager = PluginManager::init_with_host(
+                                &configs,
+                                worker_hwnd,
+                                Some(config_path.clone()),
+                            );
+                            let prefixes = collect_prefixes(&manager);
+                            let _ =
+                                tx_response.send_blocking(PluginWorkerResponse::Prefixes(prefixes));
+                        }
+                    }
+                }
+            })
+            .expect("创建插件后台 Worker 线程失败");
+
+        let input = cx.new(|cx| InputState::new(window, cx));
+
+        let input_subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, event, window, cx| match event {
+                InputEvent::Change => this.update_search(cx),
+                InputEvent::PressEnter { .. } => this.activate_selected(window, cx),
+                _ => {}
+            },
+        );
+
+        let mut view = Self {
+            config_mgr,
+            app_indexer,
+            plugin_prefixes,
+            tx_worker,
+            input,
+            results: Vec::new(),
+            selected_index: 0,
+            request_id: 0,
+            pending_plugin_id: String::new(),
+            pending_plugin_name: String::new(),
+            pending_query: String::new(),
+            loading: false,
+            last_size: None,
+            scroll_handle: UniformListScrollHandle::default(),
+            _input_subscription: input_subscription,
+        };
+        view.update_search(cx);
+        view
+    }
+
+    fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.clone();
+        input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// 根据输入内容执行应用搜索或插件路由
+    fn update_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().to_string();
+        let query_trimmed_start = query.trim_start();
+        let cfg = self.config_mgr.get();
+
+        if query_trimmed_start.is_empty() {
+            self.request_id = self.request_id.wrapping_add(1);
+            self.pending_plugin_id.clear();
+            self.pending_query.clear();
+            self.loading = false;
+            self.results.clear();
+            self.selected_index = 0;
+            cx.notify();
+            return;
+        }
+
+        let mut matched_plugin = None;
+        for (plugin_id, plugin_name, prefix) in &self.plugin_prefixes {
+            if query_trimmed_start.starts_with(prefix) {
+                let pure_query = query_trimmed_start[prefix.len()..].trim_start().to_string();
+                matched_plugin = Some((plugin_id.clone(), plugin_name.clone(), pure_query));
+                break;
+            }
+        }
+
+        if let Some((plugin_id, plugin_name, pure_query)) = matched_plugin {
+            self.pending_plugin_id = plugin_id;
+            self.pending_plugin_name = plugin_name;
+            self.pending_query = pure_query;
+            self.request_id = self.request_id.wrapping_add(1);
+            let request_id = self.request_id;
+            let delay = Duration::from_millis(cfg.general.plugin_debounce_ms as u64);
+
+            // 前缀命中后清空旧列表，等待插件返回；防抖通过异步定时器实现。
+            self.loading = true;
+            self.results.clear();
+            self.selected_index = 0;
+            cx.notify();
+
+            cx.spawn(async move |weak, cx| {
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
+                }
+                let _ = weak.update(cx, |this, cx| {
+                    if this.request_id == request_id && !this.pending_plugin_id.is_empty() {
+                        let _ = this.tx_worker.send(PluginWorkerTask::Query {
+                            request_id,
+                            plugin_id: this.pending_plugin_id.clone(),
+                            input: this.pending_query.clone(),
+                        });
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            self.request_id = self.request_id.wrapping_add(1);
+            self.pending_plugin_id.clear();
+            self.pending_query.clear();
+            self.loading = false;
+
+            // 应用搜索结果全部保留，UI 仅按 general.max_results 控制默认可见行数，
+            // 超出部分由列表滚动承载。
+            let matched_apps = self
+                .app_indexer
+                .search(query_trimmed_start.trim(), usize::MAX);
+            self.results = matched_apps
+                .into_iter()
+                .map(SearchResultItem::from_app)
+                .collect();
+            self.selected_index = 0;
+            if !self.results.is_empty() {
+                self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_worker_response(
+        &mut self,
+        response: PluginWorkerResponse,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match response {
+            PluginWorkerResponse::Prefixes(mut prefixes) => {
+                prefixes.sort_by(|a, b| b.2.len().cmp(&a.2.len()));
+                self.plugin_prefixes = prefixes;
+                let query = self.input.read(cx).value();
+                if !query.trim_start().is_empty() {
+                    self.update_search(cx);
+                }
+            }
+            PluginWorkerResponse::Results {
+                request_id,
+                plugin_id,
+                plugin_name,
+                items,
+            } => {
+                if request_id == self.request_id {
+                    self.loading = false;
+                    // 插件结果数量由插件自身配置控制（例如 Everything 的 max_results），
+                    // UI 不再用 general.max_results 截断，只控制默认可见行数。
+                    self.results = items
+                        .into_iter()
+                        .map(|item| SearchResultItem::from_plugin(&plugin_name, &plugin_id, item))
+                        .collect();
+                    self.selected_index = 0;
+                    if !self.results.is_empty() {
+                        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn select_prev(&mut self, cx: &mut Context<Self>) {
+        if self.results.is_empty() {
+            return;
+        }
+        self.selected_index = if self.selected_index == 0 {
+            self.results.len() - 1
+        } else {
+            self.selected_index - 1
+        };
+        self.scroll_handle
+            .scroll_to_item(self.selected_index, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn select_next(&mut self, cx: &mut Context<Self>) {
+        if self.results.is_empty() {
+            return;
+        }
+        self.selected_index = (self.selected_index + 1) % self.results.len();
+        self.scroll_handle
+            .scroll_to_item(self.selected_index, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.hide(window, cx);
+                cx.stop_propagation();
+            }
+            "up" => {
+                self.select_prev(cx);
+                cx.stop_propagation();
+            }
+            "down" => {
+                self.select_next(cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
+    fn activate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.results.is_empty() || self.selected_index >= self.results.len() {
+            return;
+        }
+
+        let item = self.results[self.selected_index].clone();
+        match &item.kind {
+            SearchResultKind::App(app) => {
+                // 应用启动委托后台线程：UI 立即隐藏，且即使 COM / Shell 调用出现 panic
+                // 也不会波及 GPUI 渲染线程。插件保持原有同步派发行为。
+                spawn_app_launch(app.clone());
+            }
+            SearchResultKind::Plugin {
+                plugin_id,
+                item_id,
+                payload,
+            } => {
+                let _ = self.tx_worker.send(PluginWorkerTask::Select {
+                    plugin_id: plugin_id.clone(),
+                    item_id: item_id.clone(),
+                    payload: payload.clone(),
+                });
+            }
+        }
+
+        self.hide(window, cx);
+        self.clear(window, cx);
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.request_id = self.request_id.wrapping_add(1);
+        self.pending_plugin_id.clear();
+        self.pending_query.clear();
+        self.loading = false;
+        self.results.clear();
+        self.selected_index = 0;
+        cx.notify();
+    }
+
+    fn hide(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        post_to_tray(WM_APP_HIDE, 0, 0);
+        LAUNCHER_VISIBLE.store(false, Ordering::Relaxed);
+        LAUNCHER_WAS_FOREGROUND.store(false, Ordering::Relaxed);
+        cx.notify();
+    }
+
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = self.config_mgr.get();
+        if cfg.general.clear_on_show {
+            self.clear(window, cx);
+        } else {
+            self.update_search(cx);
+        }
+
+        self.last_size = None;
+        self.apply_geometry_now(window, cx);
+
+        post_to_tray(WM_APP_SHOW, 0, 0);
+        LAUNCHER_VISIBLE.store(true, Ordering::Relaxed);
+        LAUNCHER_WAS_FOREGROUND.store(false, Ordering::Relaxed);
+        *last_shown_at().lock() = Some(Instant::now());
+        window.activate_window();
+
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    fn handle_ui_event(&mut self, event: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            UiEvent::Toggle => {
+                let visible = hwnd_of(window)
+                    .map(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
+                    .unwrap_or(false);
+                if visible {
+                    self.hide(window, cx);
+                } else {
+                    self.show(window, cx);
+                }
+            }
+            UiEvent::Hide => {
+                let visible = hwnd_of(window)
+                    .map(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
+                    .unwrap_or(false);
+                if visible {
+                    self.hide(window, cx);
+                }
+            }
+            UiEvent::ReloadConfig => self.reload_config(window, cx),
+            UiEvent::EditConfig => {
+                if let Err(err) = self.config_mgr.open_in_editor() {
+                    warn!("打开配置文件失败: {}", err);
+                }
+            }
+            UiEvent::Exit => {
+                info!("收到退出指令，正在关闭 OneLauncher...");
+                cx.quit();
+            }
+        }
+    }
+
+    fn reload_config(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        match self.config_mgr.reload() {
+            Ok(new_cfg) => {
+                crate::plugin::host_http::set_global_proxy(
+                    new_cfg.network.get_effective_proxy().map(str::to_string),
+                );
+                HIDE_ON_BLUR.store(new_cfg.general.hide_on_blur, Ordering::Relaxed);
+                *hotkey_text().lock() = new_cfg.general.hotkey.clone();
+
+                post_to_tray(WM_APP_RELOAD_HOTKEY, 0, 0);
+
+                self.app_indexer.reload(&new_cfg.apps);
+                self.plugin_prefixes = extract_plugin_prefixes(&new_cfg.plugins);
+                let _ = self.tx_worker.send(PluginWorkerTask::Reload {
+                    configs: new_cfg.plugins.clone(),
+                });
+                self.last_size = None;
+                self.update_search(cx);
+                cx.notify();
+                info!("配置与插件重载完成");
+            }
+            Err(err) => warn!("重载配置失败: {}", err),
+        }
+    }
+
+    /// 默认可见行数上限：取配置值，同时受屏幕高度约束。
+    fn max_visible_rows(&self, window: &Window, cx: &App) -> usize {
+        let cfg = self.config_mgr.get();
+        let display_height = window
+            .display(cx)
+            .map(|display| display.visible_bounds().size.height.as_f32())
+            .unwrap_or(1080.0);
+        let max_rows = (((display_height * 0.78)
+            - HEADER_HEIGHT
+            - DIVIDER_HEIGHT
+            - FOOTER_HEIGHT
+            - WINDOW_PADDING * 2.0
+            - LIST_PADDING * 2.0)
+            / ROW_HEIGHT)
+            .floor()
+            .max(1.0) as usize;
+        cfg.general.max_results.max(1).min(max_rows)
+    }
+
+    fn visible_row_count(&self, window: &Window, cx: &App) -> usize {
+        self.results.len().min(self.max_visible_rows(window, cx))
+    }
+
+    fn desired_size(&self, window: &Window, cx: &App) -> (f32, f32) {
+        let cfg = self.config_mgr.get();
+        let width = cfg.appearance.width.max(500) as f32 + WINDOW_PADDING * 2.0;
+
+        let content_height = if self.results.is_empty() {
+            if self.input.read(cx).value().trim().is_empty() {
+                0.0
+            } else {
+                EMPTY_STATE_HEIGHT
+            }
+        } else {
+            self.visible_row_count(window, cx) as f32 * ROW_HEIGHT + LIST_PADDING * 2.0
+        };
+        let card_height = HEADER_HEIGHT + DIVIDER_HEIGHT + content_height + FOOTER_HEIGHT;
+        (width, card_height + WINDOW_PADDING * 2.0)
+    }
+
+    fn apply_geometry_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (width, height) = self.desired_size(window, cx);
+        self.apply_geometry(window, width, height);
+    }
+
+    fn apply_geometry(&mut self, window: &mut Window, width: f32, height: f32) {
+        self.last_size = Some((width, height));
+        window.resize(size(px(width), px(height)));
+        post_to_tray(WM_APP_POSITION, width as usize, height as isize);
+    }
+
+    fn render_header(&self, _cx: &App) -> gpui_kit::AnyElement {
+        let hotkey = self.config_mgr.get().general.hotkey;
+
+        h_flex()
+            .h(px(HEADER_HEIGHT))
+            .w_full()
+            // 已无前置图标：仅保留 Input 组件自身内边距，使文字与结果行图标列（16px）对齐
+            .px(px(3.0))
+            .items_center()
+            .child(
+                div().flex_1().h_full().child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .cleanable(false)
+                        .with_size(ComponentSize::Large)
+                        .text_size(px(16.5))
+                        .h_full(),
+                ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .text_color(rgb(COLOR_FAINT))
+                    .child(hotkey),
+            )
+            .into_any_element()
+    }
+
+    fn render_footer(&self, total: usize, visible: usize) -> gpui_kit::AnyElement {
+        let status = if total == 0 {
+            "就绪".to_string()
+        } else if total > visible {
+            format!("{} 个结果 · 滚动查看更多", total)
+        } else {
+            format!("{} 个结果", total)
+        };
+
+        h_flex()
+            .h(px(FOOTER_HEIGHT))
+            .w_full()
+            .px(px(16.0))
+            .items_center()
+            // 不再叠加独立底色，让卡片渐变连贯到圆角底部
+            .border_t_1()
+            .border_color(rgb(COLOR_BORDER).opacity(0.55))
+            .child(
+                // 与输入文字、结果行图标共用同一左边距（16px）
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(COLOR_MUTED))
+                    .child(status),
+            )
+            .into_any_element()
+    }
+
+    fn render_empty_state(&self, query: &str) -> gpui_kit::AnyElement {
+        // 输入为空时保持面板简洁；有查询但无结果时给一行轻量反馈。
+        if query.trim().is_empty() {
+            return div().into_any_element();
+        }
+
+        let label = if self.loading {
+            "搜索中..."
+        } else {
+            "没有匹配结果"
+        };
+
+        h_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(COLOR_MUTED))
+                    .child(label),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for LauncherView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (width, height) = self.desired_size(window, cx);
+        if self.last_size != Some((width, height)) {
+            self.last_size = Some((width, height));
+            cx.defer_in(window, move |this, window, _cx| {
+                this.apply_geometry(window, width, height);
+            });
+        }
+
+        let total_rows = self.results.len();
+        let visible_rows = self.visible_row_count(window, cx);
+        let list_height = visible_rows as f32 * ROW_HEIGHT;
+        let selected_index = self.selected_index;
+        let results = self.results.clone();
+        let entity = cx.entity();
+        let scroll_handle = self.scroll_handle.clone();
+        let query = self.input.read(cx).value().to_string();
+
+        let body = if total_rows == 0 {
+            if query.trim().is_empty() {
+                div().into_any_element()
+            } else {
+                div()
+                    .h(px(EMPTY_STATE_HEIGHT))
+                    .w_full()
+                    .child(self.render_empty_state(&query))
+                    .into_any_element()
+            }
+        } else {
+            let list = uniform_list(
+                "launcher-results",
+                total_rows,
+                move |range, _window, _cx| {
+                    range
+                        .map(|index| {
+                            render_result_row(
+                                &results[index],
+                                index,
+                                index == selected_index,
+                                entity.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .h(px(list_height))
+            .w_full()
+            .scrollbar_width(px(5.0))
+            .track_scroll(&scroll_handle);
+
+            div()
+                .w_full()
+                .px(px(LIST_PADDING))
+                .py(px(LIST_PADDING))
+                .child(list)
+                .into_any_element()
+        };
+
+        let card = v_flex()
+            .size_full()
+            .bg(linear_gradient(
+                160.0,
+                linear_color_stop(rgb(COLOR_CARD_TOP), 0.0),
+                linear_color_stop(rgb(COLOR_CARD_BOTTOM), 1.0),
+            ))
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(rgb(COLOR_BORDER).opacity(0.85))
+            .overflow_hidden()
+            .child(self.render_header(cx))
+            .child(
+                div()
+                    .h(px(DIVIDER_HEIGHT))
+                    .w_full()
+                    .bg(rgb(COLOR_BORDER).opacity(0.65)),
+            )
+            .child(body)
+            .child(self.render_footer(total_rows, visible_rows));
+
+        div()
+            .size_full()
+            .p(px(WINDOW_PADDING))
+            .capture_key_down(cx.listener(Self::on_key_down))
+            .child(card)
+    }
+}
+
+fn render_result_row(
+    item: &SearchResultItem,
+    index: usize,
+    selected: bool,
+    entity: Entity<LauncherView>,
+) -> gpui_kit::AnyElement {
+    let (badge_bg, badge_fg) = badge_colors(item);
+    let title_color = if selected {
+        rgb(COLOR_TEXT_BRIGHT)
+    } else {
+        rgb(COLOR_TEXT)
+    };
+    let subtitle_color = if selected {
+        rgb(COLOR_MUTED_BRIGHT)
+    } else {
+        rgb(COLOR_MUTED)
+    };
+
+    div()
+        .h(px(ROW_HEIGHT))
+        .w_full()
+        .py(px(3.0))
+        .child(
+            h_flex()
+                .id(("result-row", index))
+                .h(px(ROW_INNER_HEIGHT))
+                .w_full()
+                .px(px(10.0))
+                .gap(px(10.0))
+                .items_center()
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(if selected {
+                    rgb(COLOR_ACCENT).opacity(0.22)
+                } else {
+                    rgb(0x000000).opacity(0.0)
+                })
+                .cursor_pointer()
+                .when(selected, |this| {
+                    this.bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(rgb(COLOR_ACCENT).opacity(0.17), 0.0),
+                        linear_color_stop(rgb(COLOR_ACCENT_2).opacity(0.05), 1.0),
+                    ))
+                })
+                .when(!selected, |this| {
+                    this.hover(|style| style.bg(rgb(COLOR_HOVER)))
+                })
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.selected_index = index;
+                        this.activate_selected(window, cx);
+                    });
+                })
+                .child(render_result_icon(item))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .line_height(px(18.0))
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(title_color)
+                                .truncate()
+                                .child(item.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .line_height(px(14.0))
+                                .text_size(px(11.0))
+                                .text_color(subtitle_color)
+                                .truncate()
+                                .child(item.subtitle.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(20.0))
+                        .px(px(8.0))
+                        .rounded(px(999.0))
+                        .bg(badge_bg)
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(badge_fg)
+                        .child(item.badge.clone()),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_result_icon(item: &SearchResultItem) -> gpui_kit::AnyElement {
+    let icon_slot = div()
+        .flex_shrink_0()
+        .size(px(30.0))
+        .flex()
+        .items_center()
+        .justify_center();
+
+    if let Some(image) = get_render_image_by_ref(&item.icon_path) {
+        return icon_slot
+            .child(img(image).size(px(30.0)))
+            .into_any_element();
+    }
+
+    let (foreground, icon) = match &item.kind {
+        SearchResultKind::App(_) => (rgb(COLOR_APP_BADGE), IconName::LayoutDashboard),
+        SearchResultKind::Plugin { .. }
+            if item.icon_path == "folder" || item.icon_path == "dir" =>
+        {
+            (rgb(COLOR_FOLDER_BADGE), IconName::Folder)
+        }
+        SearchResultKind::Plugin { .. } => (rgb(COLOR_PLUGIN_BADGE), IconName::File),
+    };
+
+    icon_slot
+        .child(Icon::new(icon).size(px(20.0)).text_color(foreground))
+        .into_any_element()
+}
+
+fn badge_colors(item: &SearchResultItem) -> (Rgba, Rgba) {
+    match &item.kind {
+        SearchResultKind::App(_) => (rgb(COLOR_ACCENT).opacity(0.14), rgb(COLOR_APP_BADGE)),
+        SearchResultKind::Plugin { .. }
+            if item.badge == "文件夹" || item.icon_path == "folder" || item.icon_path == "dir" =>
+        {
+            (
+                rgb(COLOR_FOLDER_BADGE).opacity(0.13),
+                rgb(COLOR_FOLDER_BADGE),
+            )
+        }
+        SearchResultKind::Plugin { .. } => (
+            rgb(COLOR_PLUGIN_BADGE).opacity(0.13),
+            rgb(COLOR_PLUGIN_BADGE),
+        ),
+    }
+}
+
+/// 在后台线程启动应用程序，隔离可能的 panic / 阻塞，保证 UI 线程不被牵连。
+fn spawn_app_launch(app: crate::indexer::AppItem) {
+    let name = app.name.clone();
+    let spawned = std::thread::Builder::new()
+        .name("OneLauncher-AppLaunch".to_string())
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                AppIndexManager::launch(&app)
+            }));
+
+            match outcome {
+                Ok(Ok(())) => info!("已委托系统启动程序: {}", name),
+                Ok(Err(err)) => warn!("启动程序失败: {} ({})", name, err),
+                Err(_) => warn!("启动程序时发生异常，已忽略: {}", name),
+            }
+        });
+
+    if let Err(err) = spawned {
+        warn!("创建程序启动线程失败: {}", err);
+    }
+}
+
+fn collect_prefixes(manager: &PluginManager) -> Vec<(String, String, String)> {
+    manager
+        .plugins
+        .iter()
+        .map(|plugin| {
+            (
+                plugin.id.clone(),
+                plugin.name.clone(),
+                plugin.prefix.clone(),
+            )
+        })
+        .collect()
 }
 
 fn extract_plugin_prefixes(
@@ -114,7 +1049,9 @@ fn extract_plugin_prefixes(
                         if let Some(idx) = trimmed.find("prefix") {
                             let after = trimmed[idx + "prefix".len()..].trim_start();
                             if after.starts_with(':') {
-                                let val = after[1..].trim().trim_matches(|c| c == '"' || c == '\'' || c == ',' || c == ' ');
+                                let val = after[1..].trim().trim_matches(|c| {
+                                    c == '"' || c == '\'' || c == ',' || c == ' '
+                                });
                                 if !val.is_empty() {
                                     prefix = val.to_string();
                                 }
@@ -125,7 +1062,9 @@ fn extract_plugin_prefixes(
                         if let Some(idx) = trimmed.find("name") {
                             let after = trimmed[idx + "name".len()..].trim_start();
                             if after.starts_with(':') {
-                                let val = after[1..].trim().trim_matches(|c| c == '"' || c == '\'' || c == ',' || c == ' ');
+                                let val = after[1..].trim().trim_matches(|c| {
+                                    c == '"' || c == '\'' || c == ',' || c == ' '
+                                });
                                 if !val.is_empty() {
                                     name = val.to_string();
                                 }
@@ -148,584 +1087,260 @@ fn extract_plugin_prefixes(
     list
 }
 
-impl LauncherWindowState {
-    pub fn new(
-        hwnd: HWND,
-        config_mgr: ConfigManager,
-        app_indexer: AppIndexManager,
-    ) -> Self {
-        let cfg = config_mgr.get();
-        let width = cfg.appearance.width.max(500) as i32;
+unsafe fn position_window(hwnd: HWND, width: f32, height: f32) {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+        let scale = dpi / 96.0;
+        let physical_width = (width * scale).round() as i32;
+        let physical_height = (height * scale).round() as i32;
 
-        let tray = match TrayIcon::create(hwnd) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                warn!("未能初始化系统托盘图标: {}", e);
-                None
-            }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut monitor_info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
         };
 
-        let (tx_worker, rx_task) = crossbeam_channel::unbounded::<PluginWorkerTask>();
-        let (tx_res, rx_worker) = crossbeam_channel::unbounded::<PluginWorkerResponse>();
+        let (left, top, right, bottom) = if GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
+            (
+                monitor_info.rcWork.left,
+                monitor_info.rcWork.top,
+                monitor_info.rcWork.right,
+                monitor_info.rcWork.bottom,
+            )
+        } else {
+            (
+                0,
+                0,
+                GetSystemMetrics(SM_CXSCREEN),
+                GetSystemMetrics(SM_CYSCREEN),
+            )
+        };
 
-        let plugin_prefixes = extract_plugin_prefixes(&cfg.plugins);
-        let worker_hwnd_val = hwnd.0 as isize;
-        let initial_configs = cfg.plugins.clone();
-        let config_path = config_mgr.path().to_path_buf();
+        // GPUI 的 resize 会把内容尺寸换算成包含 DWM 隐形边框的外框尺寸，
+        // 这里保持一致，避免 SetWindowPos 直接按内容尺寸设置导致内容被裁剪。
+        let mut window_rect = RECT::default();
+        let mut client_rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut window_rect);
+        let _ = GetClientRect(hwnd, &mut client_rect);
+        let border_width =
+            (window_rect.right - window_rect.left) - (client_rect.right - client_rect.left);
+        let border_height =
+            (window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top);
 
-        // 启动专属的后台插件 Worker 线程 (彻底解放 Win32 UI 线程，QuickJS 与 FFI 全程在后台运行)
-        std::thread::Builder::new()
-            .name("OneLauncher-PluginWorker".to_string())
-            .spawn(move || {
-                let mut p_mgr = PluginManager::init_with_host(&initial_configs, worker_hwnd_val, Some(config_path.clone()));
+        let outer_width = physical_width + border_width.max(0);
+        let outer_height = physical_height + border_height.max(0);
+        let x = left + (right - left - outer_width) / 2;
+        let y = top + ((bottom - top) as f32 * 0.22) as i32;
 
-                // 将 Worker 实际加载解析后的精准 (id, name, prefix) 派发给 UI 线程
-                let prefixes: Vec<(String, String, String)> = p_mgr
-                    .plugins
-                    .iter()
-                    .map(|p| (p.id.clone(), p.name.clone(), p.prefix.clone()))
-                    .collect();
-                let _ = tx_res.send(PluginWorkerResponse::Prefixes(prefixes));
-                unsafe {
-                    let target_hwnd = HWND(worker_hwnd_val as *mut _);
-                    let _ = PostMessageW(
-                        target_hwnd,
-                        WM_APP_PLUGIN_RESULTS,
-                        windows::Win32::Foundation::WPARAM(0),
-                        windows::Win32::Foundation::LPARAM(0),
-                    );
-                }
-
-                while let Ok(task) = rx_task.recv() {
-                    match task {
-                        PluginWorkerTask::Query { request_id, plugin_id, input } => {
-                            let plugin_name = p_mgr.get_plugin_name(&plugin_id);
-                            let items = p_mgr.query(&plugin_id, &input);
-                            let _ = tx_res.send(PluginWorkerResponse::Results {
-                                request_id,
-                                plugin_id,
-                                plugin_name,
-                                items,
-                            });
-                            unsafe {
-                                let target_hwnd = HWND(worker_hwnd_val as *mut _);
-                                let _ = PostMessageW(
-                                    target_hwnd,
-                                    WM_APP_PLUGIN_RESULTS,
-                                    windows::Win32::Foundation::WPARAM(request_id as usize),
-                                    windows::Win32::Foundation::LPARAM(0),
-                                );
-                            }
-                        }
-                        PluginWorkerTask::Select { plugin_id, item_id, payload } => {
-                            p_mgr.select(&plugin_id, &item_id, &payload);
-                        }
-                        PluginWorkerTask::Reload { configs } => {
-                            p_mgr = PluginManager::init_with_host(&configs, worker_hwnd_val, Some(config_path.clone()));
-                            let prefixes: Vec<(String, String, String)> = p_mgr
-                                .plugins
-                                .iter()
-                                .map(|p| (p.id.clone(), p.name.clone(), p.prefix.clone()))
-                                .collect();
-                            let _ = tx_res.send(PluginWorkerResponse::Prefixes(prefixes));
-                            unsafe {
-                                let target_hwnd = HWND(worker_hwnd_val as *mut _);
-                                let _ = PostMessageW(
-                                    target_hwnd,
-                                    WM_APP_PLUGIN_RESULTS,
-                                    windows::Win32::Foundation::WPARAM(0),
-                                    windows::Win32::Foundation::LPARAM(0),
-                                );
-                            }
-                        }
-                    }
-                }
-            })
-            .expect("创建插件后台 Worker 线程失败");
-
-        let mut state = Self {
+        let _ = SetWindowPos(
             hwnd,
-            config_mgr,
-            app_indexer,
-            plugin_prefixes,
-            tx_worker,
-            rx_worker,
-            tray,
-            query: String::new(),
-            results: Vec::new(),
-            selected_index: 0,
-            width,
-            caret_x: 48,
-            request_id: 0,
-            pending_plugin_id: String::new(),
-            pending_plugin_name: String::new(),
-            pending_query: String::new(),
-        };
-        state.update_search();
-        state
-    }
-
-    /// 手动重新加载配置（由托盘菜单触发）
-    pub fn reload_config(&mut self) {
-        match self.config_mgr.reload() {
-            Ok(new_cfg) => {
-                crate::plugin::host_http::set_global_proxy(
-                    new_cfg.network.get_effective_proxy().map(str::to_string),
-                );
-                if let Err(err) = register_global_hotkey(self.hwnd, &new_cfg.general.hotkey) {
-                    warn!("重新注册热键提示: {}", err);
-                }
-                self.app_indexer.reload(&new_cfg.apps);
-                self.plugin_prefixes = extract_plugin_prefixes(&new_cfg.plugins);
-                let _ = self.tx_worker.send(PluginWorkerTask::Reload {
-                    configs: new_cfg.plugins.clone(),
-                });
-                self.width = new_cfg.appearance.width.max(500) as i32;
-                self.update_search();
-                self.update_window_size();
-                unsafe {
-                    let _ = InvalidateRect(self.hwnd, None, false);
-                }
-                info!("配置与插件重载完成");
-            }
-            Err(err) => {
-                warn!("重载配置失败: {}", err);
-            }
-        }
-    }
-
-    /// 执行搜索与数据路由分发
-    pub fn update_search(&mut self) {
-        let cfg = self.config_mgr.get();
-        let max_results = cfg.general.max_results;
-        let query_trimmed_start = self.query.trim_start();
-
-        let mut items = Vec::new();
-
-        // 默认不显示任何结果，只有在输入后才搜索显示结果
-        if query_trimmed_start.is_empty() {
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_PLUGIN_DEBOUNCE);
-            }
-            self.pending_plugin_id.clear();
-            self.pending_query.clear();
-            self.results = items;
-            self.selected_index = 0;
-            self.update_window_size();
-            return;
-        }
-
-        // 检查是否命中已注册的插件前缀
-        let mut matched_plugin = None;
-        for (p_id, p_name, p_prefix) in &self.plugin_prefixes {
-            if query_trimmed_start.starts_with(p_prefix) {
-                let pure_query = query_trimmed_start[p_prefix.len()..].trim_start().to_string();
-                matched_plugin = Some((p_id.clone(), p_name.clone(), pure_query));
-                break;
-            }
-        }
-
-        if let Some((plugin_id, plugin_name, pure_query)) = matched_plugin {
-            self.pending_plugin_id = plugin_id;
-            self.pending_plugin_name = plugin_name;
-            self.pending_query = pure_query;
-            self.request_id = self.request_id.wrapping_add(1);
-
-            let debounce_ms = cfg.general.plugin_debounce_ms;
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_PLUGIN_DEBOUNCE);
-                if debounce_ms > 0 {
-                    let _ = SetTimer(self.hwnd, TIMER_PLUGIN_DEBOUNCE, debounce_ms, None);
-                } else {
-                    let _ = self.tx_worker.send(PluginWorkerTask::Query {
-                        request_id: self.request_id,
-                        plugin_id: self.pending_plugin_id.clone(),
-                        input: self.pending_query.clone(),
-                    });
-                }
-            }
-        } else {
-            // 未匹配前缀，执行系统应用搜索
-            unsafe {
-                let _ = KillTimer(self.hwnd, TIMER_PLUGIN_DEBOUNCE);
-            }
-            self.pending_plugin_id.clear();
-            self.pending_query.clear();
-            let q_trimmed = query_trimmed_start.trim();
-            let matched_apps = self.app_indexer.search(q_trimmed, max_results);
-            for app in matched_apps {
-                items.push(SearchResultItem::from_app(app));
-            }
-            self.results = items;
-            if self.selected_index >= self.results.len() {
-                self.selected_index = 0;
-            }
-            self.update_window_size();
-        }
-    }
-
-    /// 根据当前检索项数量动态调整窗口几何高度与屏幕居中
-    pub fn update_window_size(&self) {
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-
-        let cfg = self.config_mgr.get();
-        let max_results = cfg.general.max_results;
-        let display_count = self.results.len().min(max_results);
-
-        let total_height = if display_count > 0 {
-            INPUT_HEIGHT + 1 + (display_count as i32 * ITEM_HEIGHT) + FOOTER_HEIGHT
-        } else {
-            INPUT_HEIGHT + FOOTER_HEIGHT
-        };
-
-        let x = (screen_w - self.width) / 2;
-        let y = (screen_h as f32 * 0.22) as i32;
-
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                x,
-                y,
-                self.width,
-                total_height,
-                SWP_NOACTIVATE,
-            );
-        }
-    }
-
-    /// 显示并激活启动器窗口
-    pub fn show(&mut self) {
-        let cfg = self.config_mgr.get();
-        if cfg.general.clear_on_show {
-            self.query.clear();
-            self.selected_index = 0;
-            self.update_search();
-        }
-
-        self.update_window_size();
-        self.update_caret();
-
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            let _ = SetForegroundWindow(self.hwnd);
-            let _ = SetActiveWindow(self.hwnd);
-            let _ = SetFocus(self.hwnd);
-            let _ = InvalidateRect(self.hwnd, None, false);
-        }
-    }
-
-    /// 隐藏启动器窗口
-    pub fn hide(&self) {
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
-        }
-    }
-
-    /// 启动当前选中的条目
-    pub fn execute_selected(&mut self) {
-        if self.results.is_empty() || self.selected_index >= self.results.len() {
-            return;
-        }
-
-        let item = &self.results[self.selected_index];
-        match &item.kind {
-            SearchResultKind::App(app) => {
-                if let Err(e) = AppIndexManager::launch(app) {
-                    warn!("启动应用失败: {}", e);
-                }
-            }
-            SearchResultKind::Plugin { plugin_id, item_id, payload } => {
-                let _ = self.tx_worker.send(PluginWorkerTask::Select {
-                    plugin_id: plugin_id.clone(),
-                    item_id: item_id.clone(),
-                    payload: payload.clone(),
-                });
-            }
-        }
-
-        self.hide();
-        self.query.clear();
-        self.selected_index = 0;
-        self.update_search();
-    }
-
-    /// 更新文本光标 (Caret) 坐标
-    pub fn update_caret(&mut self) {
-        unsafe {
-            let hdc = windows::Win32::Graphics::Gdi::GetDC(self.hwnd);
-            let font = CreateFontW(
-                17, 0, 0, 0, 400, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
-                PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
-            );
-            let old_font = SelectObject(hdc, font);
-
-            let mut size = SIZE::default();
-            let query_h = HSTRING::from(self.query.as_str());
-            let query_w = query_h.as_wide();
-            let _ = GetTextExtentPoint32W(hdc, query_w, &mut size);
-
-            SelectObject(hdc, old_font);
-            let _ = DeleteObject(font);
-            let _ = windows::Win32::Graphics::Gdi::ReleaseDC(self.hwnd, hdc);
-
-            self.caret_x = 48 + size.cx;
-            let _ = SetCaretPos(self.caret_x, 19);
-        }
+            HWND_TOPMOST,
+            x,
+            y,
+            outer_width,
+            outer_height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
     }
 }
 
-/// Win32 启动器主窗口事件处理函数
-unsafe extern "system" fn launcher_wndproc(
+fn configure_theme(cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    let theme = Theme::global_mut(cx);
+    theme.foreground = rgb(0xF4F4F5).into();
+    theme.muted_foreground = rgb(COLOR_MUTED).into();
+    theme.caret = rgb(COLOR_ACCENT).into();
+    theme.selection = rgb(COLOR_ACCENT).opacity(0.25).into();
+    theme.background = rgb(COLOR_CARD_BOTTOM).into();
+    theme.border = rgb(COLOR_BORDER).into();
+    theme.input = rgb(COLOR_BORDER).into();
+    theme.radius = px(8.0);
+    theme.radius_lg = px(CARD_RADIUS);
+    theme.focus_ring = false;
+}
+
+fn launcher_window_options() -> WindowOptions {
+    WindowOptions {
+        // 先以 1x1 透明窗口创建并立即隐藏，避免 GPUI 延迟应用初始 placement 时覆盖动态尺寸。
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: size(px(1.0), px(1.0)),
+        })),
+        titlebar: Some(TitlebarOptions {
+            title: Some("OneLauncher".into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        focus: false,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
+fn setup_tray_host(hotkey: &str) -> Result<(), String> {
+    unsafe {
+        let hinstance =
+            GetModuleHandleW(None).map_err(|err| format!("获取模块句柄失败: {}", err))?;
+        let class_name = HSTRING::from(TRAY_HOST_CLASS_NAME);
+        let window_class = WNDCLASSW {
+            lpfnWndProc: Some(tray_wndproc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&window_class);
+
+        let window_name = HSTRING::from("OneLauncher Tray Host");
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(window_name.as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|err| format!("创建托盘宿主窗口失败: {}", err))?;
+
+        TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+
+        let tray = TrayIcon::create(hwnd)?;
+        *TRAY_ICON.get_or_init(|| Mutex::new(None)).lock() = Some(tray);
+
+        register_global_hotkey(hwnd, hotkey)?;
+        Ok(())
+    }
+}
+
+fn should_auto_hide() -> bool {
+    if !LAUNCHER_VISIBLE.load(Ordering::Relaxed) || !HIDE_ON_BLUR.load(Ordering::Relaxed) {
+        return false;
+    }
+
+    let launcher = LAUNCHER_HWND.load(Ordering::Relaxed);
+    if launcher == 0 {
+        return false;
+    }
+
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.0.is_null() {
+        return false;
+    }
+
+    // 输入法候选窗、工具提示等可能属于启动器的子窗口，不应触发失焦隐藏。
+    let root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    if root.0 as isize == launcher {
+        LAUNCHER_WAS_FOREGROUND.store(true, Ordering::Relaxed);
+        return false;
+    }
+
+    // 窗口可能因 Windows 前台锁尚未激活；在真正获得过一次前台焦点前不自动隐藏。
+    if !LAUNCHER_WAS_FOREGROUND.load(Ordering::Relaxed) {
+        return false;
+    }
+
+    if let Some(last_shown) = *last_shown_at().lock() {
+        if last_shown.elapsed() < Duration::from_millis(250) {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// 独立线程检测前台窗口变化，避免 WM_TIMER 在 GPUI 高频消息队列中饥饿。
+fn start_blur_watcher() {
+    std::thread::Builder::new()
+        .name("OneLauncher-BlurWatcher".to_string())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_millis(80));
+                if should_auto_hide() {
+                    info!("启动器失去焦点，自动隐藏");
+                    send_ui_event(UiEvent::Hide);
+                }
+            }
+        })
+        .expect("创建失焦检测线程失败");
+}
+
+unsafe extern "system" fn tray_wndproc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
-        let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut LauncherWindowState;
-
-        if state_ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-
-        let state = &mut *state_ptr;
-
         match msg {
             WM_HOTKEY => {
-                if IsWindowVisible(hwnd).as_bool() {
-                    state.hide();
-                } else {
-                    state.show();
-                }
+                send_ui_event(UiEvent::Toggle);
                 LRESULT(0)
-            }
-            WM_ACTIVATE => {
-                let active_state = (wparam.0 & 0xFFFF) as u32;
-                if active_state == WA_INACTIVE {
-                    let cfg = state.config_mgr.get();
-                    if cfg.general.hide_on_blur {
-                        state.hide();
-                    }
-                }
-                LRESULT(0)
-            }
-            WM_SETCURSOR => {
-                // 确保鼠标指到窗口内时显示清晰明了的标准箭头光标，杜绝沙漏或等待光标
-                let _ = SetCursor(LoadCursorW(None, IDC_ARROW).unwrap());
-                LRESULT(1)
-            }
-            WM_CHAR => {
-                let ch = char::from_u32(wparam.0 as u32);
-                if let Some(c) = ch {
-                    if c == '\x08' {
-                        // Backspace
-                        state.query.pop();
-                        state.update_search();
-                        state.update_caret();
-                        let _ = InvalidateRect(hwnd, None, false);
-                    } else if c >= ' ' {
-                        // 普通可打印字符与中文输入法文本
-                        state.query.push(c);
-                        state.update_search();
-                        state.update_caret();
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                }
-                LRESULT(0)
-            }
-            WM_KEYDOWN => {
-                let vk = VIRTUAL_KEY(wparam.0 as u16);
-                let ctrl_pressed = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-
-                match vk {
-                    VK_ESCAPE => {
-                        state.hide();
-                    }
-                    VK_RETURN => {
-                        state.execute_selected();
-                    }
-                    VK_UP => {
-                        if !state.results.is_empty() {
-                            if state.selected_index == 0 {
-                                state.selected_index = state.results.len() - 1;
-                            } else {
-                                state.selected_index -= 1;
-                            }
-                            let _ = InvalidateRect(hwnd, None, false);
-                        }
-                    }
-                    VK_DOWN => {
-                        if !state.results.is_empty() {
-                            state.selected_index = (state.selected_index + 1) % state.results.len();
-                            let _ = InvalidateRect(hwnd, None, false);
-                        }
-                    }
-                    VK_BACK => {
-                        if ctrl_pressed {
-                            // Ctrl + Backspace: 快速删除整个词
-                            if let Some(pos) = state.query.rfind(|c: char| c.is_whitespace() || c == '/' || c == '\\') {
-                                state.query.truncate(pos);
-                            } else {
-                                state.query.clear();
-                            }
-                            state.update_search();
-                            state.update_caret();
-                            let _ = InvalidateRect(hwnd, None, false);
-                        }
-                    }
-                    VK_DELETE => {
-                        state.query.clear();
-                        state.update_search();
-                        state.update_caret();
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                    VK_A if ctrl_pressed => {
-                        // Ctrl + A: 快捷清空输入框
-                        state.query.clear();
-                        state.update_search();
-                        state.update_caret();
-                        let _ = InvalidateRect(hwnd, None, false);
-                    }
-                    VK_V if ctrl_pressed => {
-                        // Ctrl + V: 粘贴剪贴板文本
-                        if IsClipboardFormatAvailable(13).is_ok() && OpenClipboard(hwnd).is_ok() {
-                            let handle = GetClipboardData(13);
-                            if let Ok(h) = handle {
-                                let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0));
-                                if !ptr.is_null() {
-                                    let slice = std::slice::from_raw_parts(ptr as *const u16, usize::MAX / 2);
-                                    let len = slice.iter().position(|&x| x == 0).unwrap_or(0);
-                                    if let Ok(s) = String::from_utf16(&slice[..len]) {
-                                        state.query.push_str(&s);
-                                        state.update_search();
-                                        state.update_caret();
-                                        let _ = InvalidateRect(hwnd, None, false);
-                                    }
-                                    let _ = windows::Win32::System::Memory::GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
-                                }
-                            }
-                            let _ = CloseClipboard();
-                        }
-                    }
-                    _ => {}
-                }
-                LRESULT(0)
-            }
-            WM_LBUTTONDOWN => {
-                let y = (lparam.0 >> 16) as i16 as i32;
-                let cfg = state.config_mgr.get();
-                let max_results = cfg.general.max_results;
-                let display_count = state.results.len().min(max_results);
-
-                if y > INPUT_HEIGHT && y < INPUT_HEIGHT + 1 + (display_count as i32 * ITEM_HEIGHT) {
-                    let clicked_idx = ((y - INPUT_HEIGHT - 1) / ITEM_HEIGHT) as usize;
-                    if clicked_idx < state.results.len() {
-                        state.selected_index = clicked_idx;
-                        state.execute_selected();
-                    }
-                }
-                LRESULT(0)
-            }
-            WM_SETFOCUS => {
-                let _ = CreateCaret(hwnd, None, 2, 22);
-                let _ = SetCaretPos(state.caret_x, 19);
-                let _ = ShowCaret(hwnd);
-                LRESULT(0)
-            }
-            WM_KILLFOCUS => {
-                let _ = DestroyCaret();
-                LRESULT(0)
-            }
-            WM_MOUSEACTIVATE => {
-                // 点击窗口时激活并处理点击事件
-                LRESULT(1) // MA_ACTIVATE
             }
             WM_TRAYICON => {
                 let event = (lparam.0 & 0xFFFF) as u32;
-                if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
-                    if let Some(tray) = &state.tray {
-                        tray.show_context_menu();
+                match event {
+                    WM_LBUTTONUP => send_ui_event(UiEvent::Toggle),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => {
+                        if let Some(tray) = TRAY_ICON.get() {
+                            if let Some(tray) = tray.lock().as_ref() {
+                                tray.show_context_menu();
+                            }
+                        }
                     }
+                    _ => {}
                 }
                 LRESULT(0)
             }
             WM_COMMAND => {
-                let cmd_id = (wparam.0 & 0xFFFF) as usize;
-                match cmd_id {
-                    ID_TRAY_EDIT_CONFIG => {
-                        if let Err(e) = state.config_mgr.open_in_editor() {
-                            warn!("打开配置文件失败: {}", e);
-                        }
-                    }
-                    ID_TRAY_RELOAD_CONFIG => {
-                        state.reload_config();
-                    }
-                    ID_TRAY_EXIT => {
-                        info!("收到托盘退出指令，正在关闭 OneLauncher...");
-                        PostQuitMessage(0);
-                    }
+                let command = (wparam.0 & 0xFFFF) as usize;
+                match command {
+                    ID_TRAY_EDIT_CONFIG => send_ui_event(UiEvent::EditConfig),
+                    ID_TRAY_RELOAD_CONFIG => send_ui_event(UiEvent::ReloadConfig),
+                    ID_TRAY_EXIT => send_ui_event(UiEvent::Exit),
                     _ => {}
                 }
                 LRESULT(0)
             }
-            WM_TIMER if wparam.0 == TIMER_PLUGIN_DEBOUNCE => {
-                let _ = KillTimer(hwnd, TIMER_PLUGIN_DEBOUNCE);
-                if !state.pending_plugin_id.is_empty() {
-                    let _ = state.tx_worker.send(PluginWorkerTask::Query {
-                        request_id: state.request_id,
-                        plugin_id: state.pending_plugin_id.clone(),
-                        input: state.pending_query.clone(),
-                    });
+            WM_APP_RELOAD_HOTKEY => {
+                let hotkey = hotkey_text().lock().clone();
+                if let Err(err) = register_global_hotkey(hwnd, &hotkey) {
+                    warn!("重新注册全局热键失败: {}", err);
                 }
                 LRESULT(0)
             }
-            WM_APP_PLUGIN_RESULTS => {
-                let mut updated = false;
-                while let Ok(msg) = state.rx_worker.try_recv() {
-                    match msg {
-                        PluginWorkerResponse::Prefixes(mut prefixes) => {
-                            prefixes.sort_by(|a, b| b.2.len().cmp(&a.2.len()));
-                            state.plugin_prefixes = prefixes;
-                            if !state.query.trim_start().is_empty() {
-                                state.update_search();
-                                updated = true;
-                            }
-                        }
-                        PluginWorkerResponse::Results {
-                            request_id,
-                            plugin_id,
-                            plugin_name,
-                            items,
-                        } => {
-                            if request_id == state.request_id {
-                                let mut res_items = Vec::new();
-                                for p_item in items {
-                                    res_items.push(SearchResultItem::from_plugin(&plugin_name, &plugin_id, p_item));
-                                }
-                                state.results = res_items;
-                                if state.selected_index >= state.results.len() {
-                                    state.selected_index = 0;
-                                }
-                                state.update_window_size();
-                                updated = true;
-                            }
-                        }
-                    }
-                }
-                if updated {
-                    let _ = InvalidateRect(hwnd, None, false);
+            WM_APP_POSITION => {
+                let launcher = LAUNCHER_HWND.load(Ordering::Relaxed);
+                if launcher != 0 {
+                    position_window(HWND(launcher as *mut _), wparam.0 as f32, lparam.0 as f32);
                 }
                 LRESULT(0)
             }
-            WM_PAINT => {
-                paint_launcher(hwnd, state);
+            WM_APP_SHOW => {
+                let launcher = LAUNCHER_HWND.load(Ordering::Relaxed);
+                if launcher != 0 {
+                    let launcher = HWND(launcher as *mut _);
+                    let _ = ShowWindow(launcher, SW_SHOW);
+                    let _ = SetForegroundWindow(launcher);
+                }
+                LRESULT(0)
+            }
+            WM_APP_HIDE => {
+                let launcher = LAUNCHER_HWND.load(Ordering::Relaxed);
+                if launcher != 0 {
+                    let _ = ShowWindow(HWND(launcher as *mut _), SW_HIDE);
+                }
                 LRESULT(0)
             }
             WM_DESTROY => {
-                unregister_global_hotkey(hwnd);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -734,313 +1349,92 @@ unsafe extern "system" fn launcher_wndproc(
     }
 }
 
-/// 绘制启动器界面
-unsafe fn paint_launcher(hwnd: HWND, state: &LauncherWindowState) {
-    unsafe {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
+/// 构建并运行启动器主窗口与 GPUI 事件循环
+pub fn run_launcher(config_mgr: ConfigManager, app_indexer: AppIndexManager) -> Result<(), String> {
+    let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
+    let _ = UI_TX.set(ui_tx);
 
-        let mut rect = RECT::default();
-        let _ = GetClientRect(hwnd, &mut rect);
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            configure_theme(cx);
 
-        if width <= 0 || height <= 0 {
-            let _ = EndPaint(hwnd, &ps);
-            return;
-        }
+            let cfg = config_mgr.get();
+            HIDE_ON_BLUR.store(cfg.general.hide_on_blur, Ordering::Relaxed);
+            *hotkey_text().lock() = cfg.general.hotkey.clone();
 
-        // 1. 创建内存双缓冲 DC
-        let mem_dc = CreateCompatibleDC(hdc);
-        let mem_bmp = CreateCompatibleBitmap(hdc, width, height);
-        let old_bmp = SelectObject(mem_dc, mem_bmp);
-
-        // 2. 纯黑/深灰暗黑基底色 (#18181B)
-        let bg_color = COLORREF(0x001B1818);
-        let bg_brush = CreateSolidBrush(bg_color);
-        FillRect(mem_dc, &rect, bg_brush);
-        let _ = DeleteObject(bg_brush);
-
-        // 3. 配置字体族 (微软雅黑 / Segoe UI)
-        let font_search = CreateFontW(
-            17, 0, 0, 0, 400, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
-            PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
-        );
-        let font_title = CreateFontW(
-            14, 0, 0, 0, 600, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
-            PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
-        );
-        let font_sub = CreateFontW(
-            11, 0, 0, 0, 400, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
-            PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
-        );
-        let font_badge = CreateFontW(
-            10, 0, 0, 0, 600, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
-            PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
-        );
-
-        let old_font = SelectObject(mem_dc, font_search);
-        SetBkMode(mem_dc, TRANSPARENT);
-
-        // 4. 绘制搜索栏放大镜图标 (x=18, y=19)
-        SetTextColor(mem_dc, COLORREF(0x007A7171));
-        let mut icon_rect = RECT { left: 18, top: 18, right: 42, bottom: 42 };
-        let icon_h = HSTRING::from("🔍");
-        let mut icon_w = icon_h.as_wide().to_vec();
-        DrawTextW(mem_dc, &mut icon_w, &mut icon_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-
-        // 5. 绘制搜索文本或占位符
-        if state.query.is_empty() {
-            SetTextColor(mem_dc, COLORREF(0x005B5252)); // 暗灰占位色 #52525B
-            let mut placeholder_rect = RECT { left: 48, top: 0, right: width - 20, bottom: INPUT_HEIGHT };
-            let ph_h = HSTRING::from("输入应用名称、简拼(如 wx) 或输入 fs: 搜索全盘文件...");
-            let mut ph_w = ph_h.as_wide().to_vec();
-            DrawTextW(mem_dc, &mut ph_w, &mut placeholder_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-        } else {
-            SetTextColor(mem_dc, COLORREF(0x00F5F4F4)); // 冰白高亮文字色 #F4F4F5
-            let mut text_rect = RECT { left: 48, top: 0, right: width - 20, bottom: INPUT_HEIGHT };
-            let q_h = HSTRING::from(state.query.as_str());
-            let mut q_w = q_h.as_wide().to_vec();
-            DrawTextW(mem_dc, &mut q_w, &mut text_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-        }
-
-        // 6. 绘制分割线 (#27272A)
-        let divider_rect = RECT { left: 0, top: INPUT_HEIGHT, right: width, bottom: INPUT_HEIGHT + 1 };
-        let div_brush = CreateSolidBrush(COLORREF(0x002A2727));
-        FillRect(mem_dc, &divider_rect, div_brush);
-        let _ = DeleteObject(div_brush);
-
-        // 7. 绘制列表条目
-        let mut y_offset = INPUT_HEIGHT + 1;
-        let cfg = state.config_mgr.get();
-        let max_results = cfg.general.max_results;
-        let display_count = state.results.len().min(max_results);
-
-        for idx in 0..display_count {
-            let item = &state.results[idx];
-            let is_selected = idx == state.selected_index;
-
-            let item_rect = RECT {
-                left: 6,
-                top: y_offset,
-                right: width - 6,
-                bottom: y_offset + ITEM_HEIGHT,
-            };
-
-            // 选中高亮底色 (#27272A)
-            if is_selected {
-                let hl_brush = CreateSolidBrush(COLORREF(0x002A2727));
-                FillRect(mem_dc, &item_rect, hl_brush);
-                let _ = DeleteObject(hl_brush);
+            if let Err(err) = setup_tray_host(&cfg.general.hotkey) {
+                warn!("初始化托盘 / 全局热键失败: {}", err);
             }
 
-            // 1. 左侧绘制 32x32 图标 (对文件夹使用预缓存文件夹图标，对普通文件使用预缓存文件图标，对应用使用原生抽取图标)
-            let icon_x = 16;
-            let icon_y = y_offset + 12;
+            let (tx_response, rx_response) = async_channel::unbounded::<PluginWorkerResponse>();
 
-            let icon_opt = if !item.icon_path.is_empty() {
-                crate::ui::icon_extractor::get_icon_by_ref(&item.icon_path)
-            } else {
-                crate::ui::icon_extractor::get_file_icon()
-            };
-
-            if let Some(hicon) = icon_opt {
-                let _ = DrawIconEx(mem_dc, icon_x, icon_y, hicon, 32, 32, 0, None, DI_NORMAL);
-            } else {
-                // 回退轻量图标占位符
-                SelectObject(mem_dc, font_search);
-                SetTextColor(mem_dc, COLORREF(0x00F8BD38));
-                let mut fallback_rect = RECT { left: icon_x, top: icon_y, right: icon_x + 32, bottom: icon_y + 32 };
-                let sym = match &item.kind {
-                    SearchResultKind::App(_) => "⚡",
-                    _ if item.icon_path == "folder" || item.icon_path == "dir" => "📁",
-                    _ => "📄",
+            let (window_handle, view) =
+                match gpui_kit::open_window(launcher_window_options(), cx, |window, cx| {
+                    let view = cx.new(|cx| {
+                        LauncherView::new(
+                            window,
+                            cx,
+                            config_mgr.clone(),
+                            app_indexer.clone(),
+                            tx_response.clone(),
+                        )
+                    });
+                    view.update(cx, |this, cx| this.focus_input(window, cx));
+                    view
+                }) {
+                    Ok(result) => result,
+                    Err(err) => {
+                        tracing::error!("创建启动器窗口失败: {}", err);
+                        cx.quit();
+                        return;
+                    }
                 };
-                let sym_h = HSTRING::from(sym);
-                let mut sym_w = sym_h.as_wide().to_vec();
-                let _ = DrawTextW(mem_dc, &mut sym_w, &mut fallback_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-            }
 
-            // 2. 中间绘制应用程序名称 (上面大字，选中纯白 #FFFFFF，默认柔白 #E4E4E7)
-            SelectObject(mem_dc, font_title);
-            SetTextColor(mem_dc, if is_selected { COLORREF(0x00FFFFFF) } else { COLORREF(0x00E7E4E4) });
-            let mut title_rect = RECT {
-                left: 60,
-                top: y_offset + 8,
-                right: width - 110,
-                bottom: y_offset + 28,
-            };
-            let title_h = HSTRING::from(item.title.as_str());
-            let mut title_w = title_h.as_wide().to_vec();
-            DrawTextW(mem_dc, &mut title_w, &mut title_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            let _ = window_handle.update(cx, |_, window, _| {
+                if let Some(hwnd) = hwnd_of(window) {
+                    configure_launcher_chrome(hwnd);
+                    LAUNCHER_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+                }
+            });
+            LAUNCHER_VISIBLE.store(false, Ordering::Relaxed);
+            post_to_tray(WM_APP_HIDE, 0, 0);
+            start_blur_watcher();
 
-            // 3. 中间下方绘制具体文件路径 (下面小字低色调，选中灰白 #A1A1AA，默认低饱和灰 #71717A)
-            SelectObject(mem_dc, font_sub);
-            SetTextColor(mem_dc, if is_selected { COLORREF(0x00AAA1A1) } else { COLORREF(0x007A7171) });
-            let mut sub_rect = RECT {
-                left: 60,
-                top: y_offset + 30,
-                right: width - 110,
-                bottom: y_offset + ITEM_HEIGHT - 6,
-            };
-            let sub_h = HSTRING::from(item.subtitle.as_str());
-            let mut sub_w = sub_h.as_wide().to_vec();
-            DrawTextW(mem_dc, &mut sub_w, &mut sub_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            let _ = window_handle.update(cx, |_, window, cx| {
+                view.update(cx, |this, cx| this.apply_geometry_now(window, cx));
+            });
 
-            // 4. 右侧绘制回车启动提示 (选中状态可见)
-            if is_selected {
-                SetTextColor(mem_dc, COLORREF(0x00AAA1A1));
-                let mut enter_rect = RECT {
-                    left: width - 120,
-                    top: y_offset,
-                    right: width - 68,
-                    bottom: y_offset + ITEM_HEIGHT,
-                };
-                let enter_h = HSTRING::from("↵ 打开");
-                let mut enter_w = enter_h.as_wide().to_vec();
-                DrawTextW(mem_dc, &mut enter_w, &mut enter_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-            }
+            let response_handle = window_handle;
+            let response_view = view.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(response) = rx_response.recv().await {
+                    let _ = response_handle.update(cx, |_, window, cx| {
+                        response_view
+                            .update(cx, |this, cx| this.on_worker_response(response, window, cx));
+                    });
+                }
+            })
+            .detach();
 
-            // 5. 右侧绘制类型标识徽章
-            SelectObject(mem_dc, font_badge);
-            let (badge_bg, badge_fg) = match &item.kind {
-                SearchResultKind::App(_) => (COLORREF(0x00332211), COLORREF(0x00F8BD38)), // 蔚蓝天青 #38BDF8
-                SearchResultKind::Plugin { .. } if item.badge == "文件夹" || item.icon_path == "folder" => (COLORREF(0x00112233), COLORREF(0x0024BFFB)), // 琥珀暖黄 #FBBF24
-                _ => (COLORREF(0x00113322), COLORREF(0x0099D334)), // 翡翠翠绿 #34D399
-            };
+            let event_handle = window_handle;
+            let event_view = view.clone();
+            let ui_rx = ui_rx.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(event) = ui_rx.recv().await {
+                    let _ = event_handle.update(cx, |_, window, cx| {
+                        event_view.update(cx, |this, cx| this.handle_ui_event(event, window, cx));
+                    });
+                }
+            })
+            .detach();
+        });
 
-            let badge_rect = RECT {
-                left: width - 64,
-                top: y_offset + 17,
-                right: width - 16,
-                bottom: y_offset + 39,
-            };
-            let badge_brush = CreateSolidBrush(badge_bg);
-            FillRect(mem_dc, &badge_rect, badge_brush);
-            let _ = DeleteObject(badge_brush);
-
-            SetTextColor(mem_dc, badge_fg);
-            let mut badge_txt_rect = badge_rect;
-            let badge_h = HSTRING::from(item.badge.as_str());
-            let mut badge_w = badge_h.as_wide().to_vec();
-            DrawTextW(mem_dc, &mut badge_w, &mut badge_txt_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-
-            y_offset += ITEM_HEIGHT;
-        }
-
-        // 8. 绘制底部操作状态条 (Footer)
-        let footer_rect = RECT { left: 0, top: y_offset, right: width, bottom: y_offset + FOOTER_HEIGHT };
-        let footer_brush = CreateSolidBrush(COLORREF(0x00141212)); // #121214
-        FillRect(mem_dc, &footer_rect, footer_brush);
-        let _ = DeleteObject(footer_brush);
-
-        SelectObject(mem_dc, font_sub);
-        SetTextColor(mem_dc, COLORREF(0x005B5252));
-
-        // 左侧统计文字
-        let status_str = if state.results.is_empty() {
-            "就绪".to_string()
-        } else {
-            format!("{} 个结果", state.results.len())
-        };
-        let mut left_stat_rect = RECT { left: 16, top: y_offset, right: 200, bottom: y_offset + FOOTER_HEIGHT };
-        let stat_h = HSTRING::from(status_str.as_str());
-        let mut stat_w = stat_h.as_wide().to_vec();
-        DrawTextW(mem_dc, &mut stat_w, &mut left_stat_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-
-        // 右侧按键指引
-        let mut right_hint_rect = RECT { left: width - 240, top: y_offset, right: width - 16, bottom: y_offset + FOOTER_HEIGHT };
-        let hint_h = HSTRING::from("↑↓ 选择   ↵ 启动   Esc 隐藏");
-        let mut hint_w = hint_h.as_wide().to_vec();
-        DrawTextW(mem_dc, &mut hint_w, &mut right_hint_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-
-        // 9. 将内存双缓冲 DC 内容极速映射至屏幕 (零闪烁)
-        let _ = BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
-
-        // 10. 释放清理 GDI 对象
-        SelectObject(mem_dc, old_font);
-        SelectObject(mem_dc, old_bmp);
-        let _ = DeleteObject(font_search);
-        let _ = DeleteObject(font_title);
-        let _ = DeleteObject(font_sub);
-        let _ = DeleteObject(font_badge);
-        let _ = DeleteObject(mem_bmp);
-        let _ = DeleteDC(mem_dc);
-        let _ = EndPaint(hwnd, &ps);
+    let tray = TRAY_HWND.load(Ordering::Relaxed);
+    if tray != 0 {
+        unregister_global_hotkey(HWND(tray as *mut _));
     }
-}
 
-/// 构建并运行启动器主窗口与 Win32 消息循环
-pub fn run_launcher(
-    config_mgr: ConfigManager,
-    app_indexer: AppIndexManager,
-) -> Result<(), String> {
-    unsafe {
-        let class_name_w = HSTRING::from(WINDOW_CLASS_NAME);
-        let hinstance = GetModuleHandleW(PCWSTR::null())
-            .map_err(|e| format!("获取模块句柄失败: {}", e))?;
-
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(launcher_wndproc),
-            hInstance: hinstance.into(),
-            lpszClassName: PCWSTR(class_name_w.as_ptr()),
-            ..Default::default()
-        };
-
-        RegisterClassW(&wc);
-
-        let cfg = config_mgr.get();
-        let width = cfg.appearance.width.max(500) as i32;
-
-        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            PCWSTR(class_name_w.as_ptr()),
-            PCWSTR(HSTRING::from("OneLauncher").as_ptr()),
-            WS_POPUP,
-            0,
-            0,
-            width,
-            INPUT_HEIGHT + FOOTER_HEIGHT,
-            HWND::default(),
-            None,
-            hinstance,
-            None,
-        ).map_err(|e| format!("创建启动器窗口失败: {}", e))?;
-
-        // 启用窗口圆角
-        let corner_preference = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner_preference as *const _ as _,
-            std::mem::size_of_val(&corner_preference) as u32,
-        );
-
-        // 注册全局热键 (默认 Alt+Space)
-        if let Err(err) = register_global_hotkey(hwnd, &cfg.general.hotkey) {
-            warn!("初始热键注册提示: {}", err);
-        }
-
-        // 初始化窗口状态（包含系统托盘图标）
-        let state = Box::new(LauncherWindowState::new(
-            hwnd,
-            config_mgr,
-            app_indexer,
-        ));
-
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
-
-        info!("引擎已就绪");
-
-        // Win32 消息循环
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        unregister_global_hotkey(hwnd);
-        let _ = DestroyWindow(hwnd);
-        Ok(())
-    }
+    Ok(())
 }

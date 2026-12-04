@@ -49,20 +49,21 @@ impl AppIndexManager {
 
         #[cfg(windows)]
         {
-            use windows::core::{BSTR, HSTRING, PCWSTR, VARIANT};
             use windows::Win32::Foundation::HWND;
             use windows::Win32::System::Com::{
-                CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+                CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
             };
             use windows::Win32::System::Diagnostics::Debug::{
-                SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
+                SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode,
             };
             use windows::Win32::UI::Shell::{
-                IShellDispatch2, Shell, ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW,
+                IShellDispatch2, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, Shell, ShellExecuteExW,
             };
             use windows::Win32::UI::WindowsAndMessaging::{
-                AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL,
+                ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL,
             };
+            use windows::core::{BSTR, HSTRING, PCWSTR, VARIANT};
 
             unsafe {
                 let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
@@ -70,40 +71,52 @@ impl AppIndexManager {
             }
 
             let path_str = item.path.to_str().ok_or("路径包含无效字符")?;
-            let dir_str = item
-                .path
-                .parent()
-                .and_then(|p| p.to_str())
-                .unwrap_or("");
+            let dir_str = item.path.parent().and_then(|p| p.to_str()).unwrap_or("");
 
-            // 1. 通过 Explorer COM 接口 (IShellDispatch2) 委托创建进程
+            // 1. 通过 Explorer COM 接口 (IShellDispatch2) 委托创建进程。
+            // 所有调用均以 Result 包裹，任何 COM 失败都会安全降级到 ShellExecuteExW，
+            // 避免异常在 UI 线程上传播。
             unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                // CoInitializeEx 返回 S_OK/S_FALSE 时引用计数 +1，需要配对 CoUninitialize；
+                // 返回 RPC_E_CHANGED_MODE (线程已按其它模式初始化) 时 COM 仍可用，但不得反初始化。
+                let com_initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
 
-                if let Ok(dispatch) =
-                    CoCreateInstance::<_, IShellDispatch2>(&Shell, None, CLSCTX_LOCAL_SERVER)
-                {
-                    let file_bstr = BSTR::from(path_str);
-                    let op_var = VARIANT::from("open");
-                    let dir_var = if !dir_str.is_empty() {
-                        Some(VARIANT::from(dir_str))
-                    } else {
-                        None
+                let launched = (|| -> bool {
+                    let Ok(dispatch) =
+                        CoCreateInstance::<_, IShellDispatch2>(&Shell, None, CLSCTX_LOCAL_SERVER)
+                    else {
+                        return false;
                     };
+
+                    // 自动化可选参数使用空 VARIANT（VT_EMPTY）而非空指针，
+                    // 避免跨进程 Shell 反序列化可选参数时发生访问违例。
+                    let file_bstr = BSTR::from(path_str);
+                    let args_var = VARIANT::default();
+                    let dir_var = if dir_str.is_empty() {
+                        VARIANT::default()
+                    } else {
+                        VARIANT::from(dir_str)
+                    };
+                    let op_var = VARIANT::from("open");
                     let show_var = VARIANT::from(SW_SHOWNORMAL.0 as i32);
 
-                    if dispatch
+                    dispatch
                         .ShellExecute(
                             &file_bstr,
-                            None,
-                            dir_var.as_ref(),
+                            Some(&args_var),
+                            Some(&dir_var),
                             Some(&op_var),
                             Some(&show_var),
                         )
                         .is_ok()
-                    {
-                        return Ok(());
-                    }
+                })();
+
+                if com_initialized {
+                    CoUninitialize();
+                }
+
+                if launched {
+                    return Ok(());
                 }
             }
 
@@ -124,7 +137,10 @@ impl AppIndexManager {
                     lpVerb: PCWSTR(verb_open.as_ptr()),
                     lpFile: PCWSTR(path_h.as_ptr()),
                     lpParameters: PCWSTR::null(),
-                    lpDirectory: dir_h.as_ref().map(|d| PCWSTR(d.as_ptr())).unwrap_or(PCWSTR::null()),
+                    lpDirectory: dir_h
+                        .as_ref()
+                        .map(|d| PCWSTR(d.as_ptr()))
+                        .unwrap_or(PCWSTR::null()),
                     nShow: SW_SHOWNORMAL.0,
                     ..Default::default()
                 };

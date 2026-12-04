@@ -37,7 +37,7 @@ pub struct GeneralConfig {
     pub hide_on_blur: bool,
     /// 唤出窗口时是否清空上一次的输入框内容
     pub clear_on_show: bool,
-    /// 启动器列表最大显示结果数
+    /// 启动器列表默认可见的结果数（匹配结果超出该数量时通过滚动查看）
     pub max_results: usize,
     /// 插件输入防抖间隔时间 (毫秒)，默认 100ms
     pub plugin_debounce_ms: u32,
@@ -65,9 +65,7 @@ pub struct AppearanceConfig {
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
-        Self {
-            width: 680,
-        }
+        Self { width: 680 }
     }
 }
 
@@ -185,10 +183,6 @@ impl NetworkConfig {
             return None;
         }
         let p = self.proxy.trim();
-        if p.is_empty() {
-            None
-        } else {
-            Some(p)
-        }
+        if p.is_empty() { None } else { Some(p) }
     }
 }

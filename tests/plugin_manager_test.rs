@@ -57,7 +57,10 @@ path = "plugins/demo_plugin"
     assert!(ids.contains(&"guide-uninstall".to_string()));
 
     // 2. 测试 install 解析 GitHub index.js 地址
-    let install_items = pm.query("pm", "install github.com/evalexp/one-launcher-plugins/weather/index.js");
+    let install_items = pm.query(
+        "pm",
+        "install github.com/evalexp/one-launcher-plugins/weather/index.js",
+    );
     assert_eq!(install_items.len(), 1);
     assert_eq!(install_items[0].id, "install-weather");
     assert_eq!(install_items[0].badge, "安装");
@@ -85,23 +88,36 @@ path = "plugins/demo_plugin"
     assert_eq!(un_none[0].id, "no-plugins-found");
 
     // 6. 测试执行卸载动作 (模拟回车选中 uninstall-calc_mock)
-    let payload = r#"{"action":"uninstall","pluginId":"calc_mock","pluginPath":"plugins/calc_mock"}"#;
+    let payload =
+        r#"{"action":"uninstall","pluginId":"calc_mock","pluginPath":"plugins/calc_mock"}"#;
     pm.select("pm", "uninstall-calc_mock", payload);
 
     // 验证 config.toml 中的 [plugins.calc_mock] 已被移除
     let updated_toml = fs::read_to_string(&mock_config).unwrap();
-    assert!(!updated_toml.contains("[plugins.calc_mock]"), "卸载后配置文件中不应再包含该插件段");
-    assert!(updated_toml.contains("[plugins.demo_plugin]"), "未卸载的插件仍应保留");
+    assert!(
+        !updated_toml.contains("[plugins.calc_mock]"),
+        "卸载后配置文件中不应再包含该插件段"
+    );
+    assert!(
+        updated_toml.contains("[plugins.demo_plugin]"),
+        "未卸载的插件仍应保留"
+    );
 
     // 7. 测试 disable 与 enable 过滤规则
     // demo_plugin 处于启用状态：应出现在 disable 列表中，不得出现在 enable 列表中
     let dis_list = pm.query("pm", "disable");
     let dis_ids: Vec<String> = dis_list.iter().map(|i| i.id.clone()).collect();
-    assert!(dis_ids.contains(&"disable-demo_plugin".to_string()), "已启用的插件必须出现在 disable 列表中");
+    assert!(
+        dis_ids.contains(&"disable-demo_plugin".to_string()),
+        "已启用的插件必须出现在 disable 列表中"
+    );
 
     let en_list = pm.query("pm", "enable");
     let en_ids: Vec<String> = en_list.iter().map(|i| i.id.clone()).collect();
-    assert!(!en_ids.contains(&"enable-demo_plugin".to_string()), "已启用的插件不得出现在 enable 列表中");
+    assert!(
+        !en_ids.contains(&"enable-demo_plugin".to_string()),
+        "已启用的插件不得出现在 enable 列表中"
+    );
 
     // 禁用 demo_plugin
     let dis_payload = r#"{"action":"disable","pluginId":"demo_plugin","pluginName":"演示插件"}"#;
@@ -112,16 +128,25 @@ path = "plugins/demo_plugin"
     // 禁用后查询：enable 列表中应出现 demo_plugin，disable 列表中不再出现
     let en_list_after = pm.query("pm", "enable");
     let en_ids_after: Vec<String> = en_list_after.iter().map(|i| i.id.clone()).collect();
-    assert!(en_ids_after.contains(&"enable-demo_plugin".to_string()), "被禁用的插件必须出现在 enable 列表中");
+    assert!(
+        en_ids_after.contains(&"enable-demo_plugin".to_string()),
+        "被禁用的插件必须出现在 enable 列表中"
+    );
 
     let dis_list_after = pm.query("pm", "disable");
     let dis_ids_after: Vec<String> = dis_list_after.iter().map(|i| i.id.clone()).collect();
-    assert!(!dis_ids_after.contains(&"disable-demo_plugin".to_string()), "已被禁用的插件不得出现在 disable 列表中");
+    assert!(
+        !dis_ids_after.contains(&"disable-demo_plugin".to_string()),
+        "已被禁用的插件不得出现在 disable 列表中"
+    );
 
     // uninstall 列表中全部插件都要有 (无论是启用还是禁用)
     let un_all_after = pm.query("pm", "uninstall");
     let un_ids_after: Vec<String> = un_all_after.iter().map(|i| i.id.clone()).collect();
-    assert!(un_ids_after.contains(&"uninstall-demo_plugin".to_string()), "uninstall 必须包含所有插件");
+    assert!(
+        un_ids_after.contains(&"uninstall-demo_plugin".to_string()),
+        "uninstall 必须包含所有插件"
+    );
 
     // 重新启用 demo_plugin
     let en_payload = r#"{"action":"enable","pluginId":"demo_plugin","pluginName":"演示插件"}"#;
@@ -238,12 +263,24 @@ export function on_select(item) {}
     // 2. 本地 plugins/weather_test 目录下载完整：index.js, weather.dll, weather_icon.png
     let dest_dir = PathBuf::from("plugins/weather_test");
     assert!(dest_dir.join("index.js").exists(), "index.js 必须存在");
-    assert!(dest_dir.join("weather.dll").exists(), "metadata.dynamic_library 中的 dll 必须成功下载");
-    assert!(dest_dir.join("weather_icon.png").exists(), "on_setup(context.cache_icon) 下载的图标必须成功保存");
+    assert!(
+        dest_dir.join("weather.dll").exists(),
+        "metadata.dynamic_library 中的 dll 必须成功下载"
+    );
+    assert!(
+        dest_dir.join("weather_icon.png").exists(),
+        "on_setup(context.cache_icon) 下载的图标必须成功保存"
+    );
 
     // 验证文件内容
-    assert_eq!(fs::read(dest_dir.join("weather.dll")).unwrap(), b"MOCK_DLL_BINARY_DATA");
-    assert_eq!(fs::read(dest_dir.join("weather_icon.png")).unwrap(), b"MOCK_PNG_IMAGE_DATA");
+    assert_eq!(
+        fs::read(dest_dir.join("weather.dll")).unwrap(),
+        b"MOCK_DLL_BINARY_DATA"
+    );
+    assert_eq!(
+        fs::read(dest_dir.join("weather_icon.png")).unwrap(),
+        b"MOCK_PNG_IMAGE_DATA"
+    );
 
     // 清理创建的测试产物
     let _ = fs::remove_dir_all(&dest_dir);
@@ -326,10 +363,17 @@ export function on_select(item) {}
     let pm = PluginManager::init_with_host(&configs, 0, Some(mock_config.clone()));
 
     // 1. 测试 Gitee URL 解析查询
-    let gitee_items = pm.query("pm", "install gitee.com/evalexp/my-tool/raw/master/index.js");
+    let gitee_items = pm.query(
+        "pm",
+        "install gitee.com/evalexp/my-tool/raw/master/index.js",
+    );
     assert_eq!(gitee_items.len(), 1);
     assert_eq!(gitee_items[0].id, "install-my-tool");
-    assert!(gitee_items[0].subtitle.contains("gitee.com/evalexp/my-tool/raw/master/index.js"));
+    assert!(
+        gitee_items[0]
+            .subtitle
+            .contains("gitee.com/evalexp/my-tool/raw/master/index.js")
+    );
 
     // 2. 测试 Direct HTTP URL 解析查询
     let direct_url = format!("http://127.0.0.1:{}/native_plugin/index.js", port);
@@ -362,11 +406,23 @@ export function on_select(item) {}
 
     let dest_dir = PathBuf::from("plugins/native_test");
     assert!(dest_dir.join("index.js").exists(), "index.js 必须存在");
-    assert!(dest_dir.join("native_core.dll").exists(), "metadata.native 中的 dll 必须成功下载");
-    assert!(dest_dir.join("logo.png").exists(), "on_setup(launcher.cache_icon) 拦截的图标必须成功保存");
+    assert!(
+        dest_dir.join("native_core.dll").exists(),
+        "metadata.native 中的 dll 必须成功下载"
+    );
+    assert!(
+        dest_dir.join("logo.png").exists(),
+        "on_setup(launcher.cache_icon) 拦截的图标必须成功保存"
+    );
 
-    assert_eq!(fs::read(dest_dir.join("native_core.dll")).unwrap(), b"MOCK_NATIVE_DLL_DATA");
-    assert_eq!(fs::read(dest_dir.join("logo.png")).unwrap(), b"MOCK_LOGO_PNG_DATA");
+    assert_eq!(
+        fs::read(dest_dir.join("native_core.dll")).unwrap(),
+        b"MOCK_NATIVE_DLL_DATA"
+    );
+    assert_eq!(
+        fs::read(dest_dir.join("logo.png")).unwrap(),
+        b"MOCK_LOGO_PNG_DATA"
+    );
 
     let _ = fs::remove_dir_all(&dest_dir);
     let _ = fs::remove_dir_all(&temp_dir);

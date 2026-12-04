@@ -1,21 +1,19 @@
 use parking_lot::{Mutex, RwLock};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(windows)]
-use windows::core::{HSTRING, PCWSTR};
 #[cfg(windows)]
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject,
-    SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, InvalidateRect, PAINTSTRUCT, SRCCOPY,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 #[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -23,13 +21,15 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN, WM_PAINT, WM_USER, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
+#[cfg(windows)]
+use windows::core::{HSTRING, PCWSTR};
 
 const PROGRESS_WINDOW_CLASS: &str = "OneLauncher_ProgressBar_Window_Class";
 const WM_PROGRESS_UPDATE: u32 = WM_USER + 201;
@@ -66,7 +66,12 @@ impl ProgressBar {
         let hwnd_holder = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
 
-        tracing::info!("[ProgressBar] 创建进度条: [{}] {} ({}%)", title, message, percent);
+        tracing::info!(
+            "[ProgressBar] 创建进度条: [{}] {} ({}%)",
+            title,
+            message,
+            percent
+        );
 
         #[cfg(windows)]
         {
@@ -110,7 +115,12 @@ impl ProgressBar {
             if let Some(hwnd_val) = *self.hwnd.lock() {
                 unsafe {
                     let target = HWND(hwnd_val as *mut _);
-                    let _ = PostMessageW(target, WM_PROGRESS_UPDATE, WPARAM(percent as usize), LPARAM(0));
+                    let _ = PostMessageW(
+                        target,
+                        WM_PROGRESS_UPDATE,
+                        WPARAM(percent as usize),
+                        LPARAM(0),
+                    );
                 }
             }
         }
@@ -248,7 +258,11 @@ fn run_progress_window(
     let state_ptr = Box::into_raw(Box::new(state.clone()));
 
     unsafe {
-        SetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA, state_ptr as isize);
+        SetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+            state_ptr as isize,
+        );
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = InvalidateRect(hwnd, None, false);
@@ -261,8 +275,11 @@ fn run_progress_window(
             DispatchMessageW(&msg);
         }
 
-        let ptr = SetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA, 0)
-            as *mut Arc<RwLock<ProgressState>>;
+        let ptr = SetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+            0,
+        ) as *mut Arc<RwLock<ProgressState>>;
         if !ptr.is_null() {
             let _ = Box::from_raw(ptr);
         }
@@ -316,8 +333,9 @@ unsafe extern "system" fn progress_wnd_proc(
 #[cfg(windows)]
 unsafe fn paint_progress(hwnd: HWND) {
     unsafe {
-        let state_ptr = GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA)
-            as *mut Arc<RwLock<ProgressState>>;
+        let state_ptr =
+            GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA)
+                as *mut Arc<RwLock<ProgressState>>;
         if state_ptr.is_null() {
             return;
         }
@@ -358,15 +376,51 @@ unsafe fn paint_progress(hwnd: HWND) {
 
         // 4. 创建字体族
         let font_title = CreateFontW(
-            15, 0, 0, 0, 600, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
+            15,
+            0,
+            0,
+            0,
+            600,
+            false.into(),
+            false.into(),
+            false.into(),
+            1,
+            0,
+            0,
+            0,
+            0,
             PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
         );
         let font_msg = CreateFontW(
-            12, 0, 0, 0, 400, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
+            12,
+            0,
+            0,
+            0,
+            400,
+            false.into(),
+            false.into(),
+            false.into(),
+            1,
+            0,
+            0,
+            0,
+            0,
             PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
         );
         let font_pct = CreateFontW(
-            13, 0, 0, 0, 600, false.into(), false.into(), false.into(), 1, 0, 0, 0, 0,
+            13,
+            0,
+            0,
+            0,
+            600,
+            false.into(),
+            false.into(),
+            false.into(),
+            1,
+            0,
+            0,
+            0,
+            0,
             PCWSTR(HSTRING::from("Segoe UI, Microsoft YaHei").as_ptr()),
         );
 
@@ -375,27 +429,62 @@ unsafe fn paint_progress(hwnd: HWND) {
         // 5. 绘制标题 (左侧)
         let old_font = SelectObject(mem_dc, font_title);
         SetTextColor(mem_dc, COLORREF(0x00FFFFFF));
-        let mut title_rect = RECT { left: 20, top: 16, right: 330, bottom: 38 };
+        let mut title_rect = RECT {
+            left: 20,
+            top: 16,
+            right: 330,
+            bottom: 38,
+        };
         let mut title_w = HSTRING::from(title).as_wide().to_vec();
-        DrawTextW(mem_dc, &mut title_w, &mut title_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(
+            mem_dc,
+            &mut title_w,
+            &mut title_rect,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
 
         // 6. 绘制百分比文字 (右侧高亮)
         SelectObject(mem_dc, font_pct);
         SetTextColor(mem_dc, COLORREF(0x00F8BD38)); // Sky Blue (#38BDF8)
         let pct_str = format!("{}%", percent);
-        let mut pct_rect = RECT { left: 330, top: 16, right: 400, bottom: 38 };
+        let mut pct_rect = RECT {
+            left: 330,
+            top: 16,
+            right: 400,
+            bottom: 38,
+        };
         let mut pct_w = HSTRING::from(pct_str).as_wide().to_vec();
-        DrawTextW(mem_dc, &mut pct_w, &mut pct_rect, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        DrawTextW(
+            mem_dc,
+            &mut pct_w,
+            &mut pct_rect,
+            DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
 
         // 7. 绘制状态描述信息
         SelectObject(mem_dc, font_msg);
         SetTextColor(mem_dc, COLORREF(0x00AAAAAA));
-        let mut msg_rect = RECT { left: 20, top: 44, right: 400, bottom: 64 };
+        let mut msg_rect = RECT {
+            left: 20,
+            top: 44,
+            right: 400,
+            bottom: 64,
+        };
         let mut msg_w = HSTRING::from(message).as_wide().to_vec();
-        DrawTextW(mem_dc, &mut msg_w, &mut msg_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawTextW(
+            mem_dc,
+            &mut msg_w,
+            &mut msg_rect,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
 
         // 8. 绘制进度槽背景 (#2D2D30)
-        let track_rect = RECT { left: 20, top: 74, right: 400, bottom: 84 };
+        let track_rect = RECT {
+            left: 20,
+            top: 74,
+            right: 400,
+            bottom: 84,
+        };
         let track_brush = CreateSolidBrush(COLORREF(0x00302D2D));
         FillRect(mem_dc, &track_rect, track_brush);
         let _ = DeleteObject(track_brush);
@@ -403,7 +492,12 @@ unsafe fn paint_progress(hwnd: HWND) {
         // 9. 绘制进度条高亮填充 (#0078D4)
         if percent > 0 {
             let bar_width = ((400 - 20) * percent) / 100;
-            let fill_rect = RECT { left: 20, top: 74, right: 20 + bar_width as i32, bottom: 84 };
+            let fill_rect = RECT {
+                left: 20,
+                top: 74,
+                right: 20 + bar_width as i32,
+                bottom: 84,
+            };
             let fill_brush = CreateSolidBrush(COLORREF(0x00D47800)); // Accent Blue
             FillRect(mem_dc, &fill_rect, fill_brush);
             let _ = DeleteObject(fill_brush);

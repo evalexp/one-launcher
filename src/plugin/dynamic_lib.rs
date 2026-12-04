@@ -119,19 +119,17 @@ pub fn bind_dynamic_libraries<'js>(
 
             if param_types.iter().any(|p| p == "buffer") {
                 // 带输出缓冲区的 UTF-16 文本读取函数
-                let func = Function::new(ctx.clone(), move |index: u32| {
-                    unsafe {
-                        let sym_bytes = format!("{}\0", s_name);
-                        let fn_ptr: libloading::Symbol<
-                            unsafe extern "system" fn(u32, *mut u16, u32) -> u32,
-                        > = lib_c
-                            .get(sym_bytes.as_bytes())
-                            .map_err(|_| rquickjs::Error::Unknown)?;
-                        let mut buf = vec![0u16; 512];
-                        let len = fn_ptr(index, buf.as_mut_ptr(), buf.len() as u32);
-                        let decoded = String::from_utf16_lossy(&buf[..len as usize]);
-                        Ok::<_, rquickjs::Error>(decoded)
-                    }
+                let func = Function::new(ctx.clone(), move |index: u32| unsafe {
+                    let sym_bytes = format!("{}\0", s_name);
+                    let fn_ptr: libloading::Symbol<
+                        unsafe extern "system" fn(u32, *mut u16, u32) -> u32,
+                    > = lib_c
+                        .get(sym_bytes.as_bytes())
+                        .map_err(|_| rquickjs::Error::Unknown)?;
+                    let mut buf = vec![0u16; 512];
+                    let len = fn_ptr(index, buf.as_mut_ptr(), buf.len() as u32);
+                    let decoded = String::from_utf16_lossy(&buf[..len as usize]);
+                    Ok::<_, rquickjs::Error>(decoded)
                 })
                 .map_err(|e| e.to_string())?;
 
@@ -157,16 +155,13 @@ pub fn bind_dynamic_libraries<'js>(
                     .set(&sym_name, func)
                     .map_err(|e| format!("注入符号 {} 失败: {}", sym_name, e))?;
             } else if param_types == vec!["bool"] && returns == "bool" {
-                let func = Function::new(ctx.clone(), move |b: bool| {
-                    unsafe {
-                        let sym_bytes = format!("{}\0", s_name);
-                        let fn_ptr: libloading::Symbol<unsafe extern "system" fn(i32) -> i32> =
-                            lib_c
-                                .get(sym_bytes.as_bytes())
-                                .map_err(|_| rquickjs::Error::Unknown)?;
-                        let ret = fn_ptr(if b { 1 } else { 0 });
-                        Ok::<_, rquickjs::Error>(ret != 0)
-                    }
+                let func = Function::new(ctx.clone(), move |b: bool| unsafe {
+                    let sym_bytes = format!("{}\0", s_name);
+                    let fn_ptr: libloading::Symbol<unsafe extern "system" fn(i32) -> i32> = lib_c
+                        .get(sym_bytes.as_bytes())
+                        .map_err(|_| rquickjs::Error::Unknown)?;
+                    let ret = fn_ptr(if b { 1 } else { 0 });
+                    Ok::<_, rquickjs::Error>(ret != 0)
                 })
                 .map_err(|e| e.to_string())?;
 
@@ -174,15 +169,13 @@ pub fn bind_dynamic_libraries<'js>(
                     .set(&sym_name, func)
                     .map_err(|e| format!("注入符号 {} 失败: {}", sym_name, e))?;
             } else if param_types.is_empty() && (returns == "u32" || returns == "i32") {
-                let func = Function::new(ctx.clone(), move || {
-                    unsafe {
-                        let sym_bytes = format!("{}\0", s_name);
-                        let fn_ptr: libloading::Symbol<unsafe extern "system" fn() -> u32> = lib_c
-                            .get(sym_bytes.as_bytes())
-                            .map_err(|_| rquickjs::Error::Unknown)?;
-                        let ret = fn_ptr();
-                        Ok::<_, rquickjs::Error>(ret)
-                    }
+                let func = Function::new(ctx.clone(), move || unsafe {
+                    let sym_bytes = format!("{}\0", s_name);
+                    let fn_ptr: libloading::Symbol<unsafe extern "system" fn() -> u32> = lib_c
+                        .get(sym_bytes.as_bytes())
+                        .map_err(|_| rquickjs::Error::Unknown)?;
+                    let ret = fn_ptr();
+                    Ok::<_, rquickjs::Error>(ret)
                 })
                 .map_err(|e| e.to_string())?;
 
@@ -190,16 +183,13 @@ pub fn bind_dynamic_libraries<'js>(
                     .set(&sym_name, func)
                     .map_err(|e| format!("注入符号 {} 失败: {}", sym_name, e))?;
             } else if param_types == vec!["u32"] && returns == "bool" {
-                let func = Function::new(ctx.clone(), move |val: u32| {
-                    unsafe {
-                        let sym_bytes = format!("{}\0", s_name);
-                        let fn_ptr: libloading::Symbol<unsafe extern "system" fn(u32) -> i32> =
-                            lib_c
-                                .get(sym_bytes.as_bytes())
-                                .map_err(|_| rquickjs::Error::Unknown)?;
-                        let ret = fn_ptr(val);
-                        Ok::<_, rquickjs::Error>(ret != 0)
-                    }
+                let func = Function::new(ctx.clone(), move |val: u32| unsafe {
+                    let sym_bytes = format!("{}\0", s_name);
+                    let fn_ptr: libloading::Symbol<unsafe extern "system" fn(u32) -> i32> = lib_c
+                        .get(sym_bytes.as_bytes())
+                        .map_err(|_| rquickjs::Error::Unknown)?;
+                    let ret = fn_ptr(val);
+                    Ok::<_, rquickjs::Error>(ret != 0)
                 })
                 .map_err(|e| e.to_string())?;
 

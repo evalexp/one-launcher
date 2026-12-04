@@ -10,7 +10,7 @@ hotkey = "Alt+Space"
 hide_on_blur = true
 # 唤出时是否清空上一次的输入
 clear_on_show = true
-# 最大展示的搜索条目数量
+# 启动器默认可见的搜索结果数量（匹配结果超出该数量时通过列表滚动查看）
 max_results = 8
 # 插件检索防抖时间 (毫秒)
 plugin_debounce_ms = 100
@@ -67,5 +67,15 @@ proxy = ""
 #
 # [plugins.my_plugin.config]
 # custom_key = "value"
+#
+# Everything 全盘搜索插件示例：
+# [plugins.everything]
+# enabled = true
+# prefix = "fs:"
+#
+# [plugins.everything.config]
+# # 单次查询最多返回的结果数，独立于 general.max_results。
+# # UI 默认只展示 general.max_results 条，超出部分可通过滚动查看。
+# max_results = 50
 # ==============================================================================
 [plugins]

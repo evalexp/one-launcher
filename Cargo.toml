@@ -30,6 +30,15 @@ libloading = "0.9.0"
 # 网络请求
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "default-tls", "socks"] }
 
+# GPUI Kit 现代 UI 渲染层 (GPUI + gpui-component + Lucide 图标)
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# 从 GPUI 窗口获取原生 Win32 句柄，用于呼出/隐藏与 DPI 适配
+raw-window-handle = "0.6"
+# 将 HICON / PNG 图标转换为 GPUI 可渲染的位图
+image = { version = "0.25", default-features = false, features = ["png"] }
+# UI 线程与后台线程之间的异步事件通道
+async-channel = "2"
+
 # Windows 原生 API 绑定
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58"
@@ -46,6 +55,7 @@ features = [
     "Win32_System_Registry",
     "Win32_System_Console",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Storage_FileSystem",

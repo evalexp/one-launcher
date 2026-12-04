@@ -9,15 +9,15 @@ pub mod host_vm;
 pub mod model;
 
 use crate::config::PluginConfig;
-use dynamic_lib::{bind_dynamic_libraries, LoadedDynamicLibraries};
+use dynamic_lib::{LoadedDynamicLibraries, bind_dynamic_libraries};
 pub use model::PluginResultItem;
 use rquickjs::{Context, Function, Module, Object, Runtime};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tracing::{error, info, warn};
-use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
+use windows::core::{HSTRING, PCWSTR};
 
 thread_local! {
     static CURRENT_PLUGIN_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -163,8 +163,8 @@ pub fn setup_shared_launcher_apis<'js>(
                 let lower = st.to_lowercase();
                 match lower.as_str() {
                     "folder" | "dir" | "file" | "doc" | "error" | "success" | "warn"
-                    | "warning" | "info" | "calc" | "terminal" | "cmd" | "settings"
-                    | "gear" | "notepad" | "shield" | "key" => return Ok::<_, rquickjs::Error>(st),
+                    | "warning" | "info" | "calc" | "terminal" | "cmd" | "settings" | "gear"
+                    | "notepad" | "shield" | "key" => return Ok::<_, rquickjs::Error>(st),
                     _ => {}
                 }
             }
@@ -240,7 +240,8 @@ impl PluginManager {
         hwnd: isize,
         config_path_opt: Option<PathBuf>,
     ) -> Self {
-        let config_path = config_path_opt.unwrap_or_else(crate::config::ConfigManager::detect_config_path);
+        let config_path =
+            config_path_opt.unwrap_or_else(crate::config::ConfigManager::detect_config_path);
         if let Ok(app_cfg) = crate::config::ConfigManager::read_config_from_file(&config_path) {
             host_http::set_global_proxy(app_cfg.network.get_effective_proxy().map(str::to_string));
         }
@@ -288,8 +289,9 @@ impl PluginManager {
 
             let load_res: Result<LoadedPlugin, String> = plugin_ctx.with(|ctx| {
                 // 1. 注入全局共享的 Rust Core API (launcher)
-                let launcher = setup_shared_launcher_apis(&ctx, hwnd, config_path_clone, &plugin_dir)
-                    .map_err(|e| format!("初始化 launcher API 失败: {}", e))?;
+                let launcher =
+                    setup_shared_launcher_apis(&ctx, hwnd, config_path_clone, &plugin_dir)
+                        .map_err(|e| format!("初始化 launcher API 失败: {}", e))?;
 
                 // 2. 声明并评估 ES 模块
                 let module = match Module::declare(ctx.clone(), plugin_id.clone(), code) {
@@ -351,7 +353,8 @@ impl PluginManager {
                                     let _ = config_obj.set(k.as_str(), f);
                                 } else if let Some(s) = val.as_string() {
                                     if let Ok(st) = s.to_string() {
-                                        merged_config.insert(k.clone(), toml::Value::String(st.clone()));
+                                        merged_config
+                                            .insert(k.clone(), toml::Value::String(st.clone()));
                                         let _ = config_obj.set(k.as_str(), st);
                                     }
                                 }
@@ -362,10 +365,18 @@ impl PluginManager {
                 for (k, v) in &cfg.config {
                     merged_config.insert(k.clone(), v.clone());
                     match v {
-                        toml::Value::Integer(i) => { let _ = config_obj.set(k.as_str(), *i); }
-                        toml::Value::Boolean(b) => { let _ = config_obj.set(k.as_str(), *b); }
-                        toml::Value::Float(f) => { let _ = config_obj.set(k.as_str(), *f); }
-                        toml::Value::String(s) => { let _ = config_obj.set(k.as_str(), s.as_str()); }
+                        toml::Value::Integer(i) => {
+                            let _ = config_obj.set(k.as_str(), *i);
+                        }
+                        toml::Value::Boolean(b) => {
+                            let _ = config_obj.set(k.as_str(), *b);
+                        }
+                        toml::Value::Float(f) => {
+                            let _ = config_obj.set(k.as_str(), *f);
+                        }
+                        toml::Value::String(s) => {
+                            let _ = config_obj.set(k.as_str(), s.as_str());
+                        }
                         _ => {}
                     }
                 }
@@ -595,7 +606,7 @@ pub fn set_clipboard_text(text: &str) -> bool {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+    use windows::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
 
     unsafe {
         if OpenClipboard(None).is_err() {

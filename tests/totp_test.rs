@@ -7,7 +7,10 @@ fn test_totp_plugin_queries_and_evaluations() {
     let mut plugins = HashMap::new();
     let mut totp_config = toml::Table::new();
     totp_config.insert("interval".to_string(), toml::Value::Integer(30));
-    totp_config.insert("algorithm".to_string(), toml::Value::String("SHA1".to_string()));
+    totp_config.insert(
+        "algorithm".to_string(),
+        toml::Value::String("SHA1".to_string()),
+    );
 
     plugins.insert(
         "totp".to_string(),
@@ -35,12 +38,17 @@ fn test_totp_plugin_queries_and_evaluations() {
     let item = &results[0];
     assert_eq!(item.id, "totp_result");
     assert_eq!(item.title.len(), 6, "验证码必须为 6 位数字");
-    assert!(item.title.chars().all(|c| c.is_ascii_digit()), "必须全部为数字");
+    assert!(
+        item.title.chars().all(|c| c.is_ascii_digit()),
+        "必须全部为数字"
+    );
     assert_eq!(item.icon, "shield");
     assert_eq!(item.badge, "TOTP");
 
     // 2. 验证多元参数模式 (s=xxx&a=sha256&i=60) 与大小写忽略
-    let matched_kv = mgr.match_prefix("otp: s=JBSWY3DPEHPK3PXP&a=sha256&i=60").unwrap();
+    let matched_kv = mgr
+        .match_prefix("otp: s=JBSWY3DPEHPK3PXP&a=sha256&i=60")
+        .unwrap();
     let results_kv = mgr.query(&matched_kv.0.id, matched_kv.1);
     assert_eq!(results_kv.len(), 1);
     assert_eq!(results_kv[0].title.len(), 6);
@@ -48,7 +56,9 @@ fn test_totp_plugin_queries_and_evaluations() {
     assert!(results_kv[0].subtitle.contains("60s"));
 
     // 3. 验证全拼单词与大写参数 (SECRET=xxx&ALGORITHM=SHA512&INTERVAL=45)
-    let matched_upper = mgr.match_prefix("otp: SECRET=JBSWY3DPEHPK3PXP&ALGORITHM=sha512&INTERVAL=45").unwrap();
+    let matched_upper = mgr
+        .match_prefix("otp: SECRET=JBSWY3DPEHPK3PXP&ALGORITHM=sha512&INTERVAL=45")
+        .unwrap();
     let results_upper = mgr.query(&matched_upper.0.id, matched_upper.1);
     assert_eq!(results_upper.len(), 1);
     assert_eq!(results_upper[0].title.len(), 6);

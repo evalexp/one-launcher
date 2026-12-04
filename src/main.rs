@@ -11,7 +11,7 @@ fn main() {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Diagnostics::Debug::{
-            SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
+            SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode,
         };
         let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     }
@@ -21,8 +21,14 @@ fn main() {
     #[cfg(windows)]
     if cli_args.is_cli_mode() || cli_args.debug {
         unsafe {
-            use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS, GetStdHandle, SetStdHandle, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
-            use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES, GetFileType, FILE_TYPE_PIPE, FILE_TYPE_DISK};
+            use windows::Win32::Storage::FileSystem::{
+                CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+                FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
+            };
+            use windows::Win32::System::Console::{
+                ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
+                STD_OUTPUT_HANDLE, SetStdHandle,
+            };
             use windows::core::w;
 
             let current_out = GetStdHandle(STD_OUTPUT_HANDLE).unwrap_or_default();

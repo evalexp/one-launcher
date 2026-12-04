@@ -3,11 +3,10 @@ use rquickjs::{Array, ArrayBuffer, Ctx, Function, Object, Value};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use windows::core::HSTRING;
 use windows::Win32::Storage::FileSystem::{
-    CopyFileW, DeleteFileW, MoveFileExW,
-    MOVEFILE_COPY_ALLOWED, MOVEFILE_REPLACE_EXISTING,
+    CopyFileW, DeleteFileW, MOVEFILE_COPY_ALLOWED, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
 };
+use windows::core::HSTRING;
 
 /// 从 QuickJS Value 中智能提取字节数组（支持 String, ArrayBuffer, TypedArray 如 Uint8Array 等）
 pub fn extract_bytes(val: &Value) -> Option<Vec<u8>> {
@@ -21,7 +20,9 @@ pub fn extract_bytes(val: &Value) -> Option<Vec<u8>> {
         if let Ok(ab) = obj.get::<_, ArrayBuffer>("buffer") {
             if let Some(slice) = unsafe { ab.as_bytes() } {
                 let byte_offset: usize = obj.get("byteOffset").unwrap_or(0);
-                let byte_len: usize = obj.get("byteLength").unwrap_or(slice.len().saturating_sub(byte_offset));
+                let byte_len: usize = obj
+                    .get("byteLength")
+                    .unwrap_or(slice.len().saturating_sub(byte_offset));
                 let end = (byte_offset + byte_len).min(slice.len());
                 return Some(slice[byte_offset..end].to_vec());
             }
@@ -47,9 +48,7 @@ pub fn register_fs<'js>(ctx: &Ctx<'js>, launcher: &Object<'js>) -> Result<(), rq
     fs_obj.set("read", read_fn)?;
 
     // launcher.fs.read_text(path) -> string | null
-    let read_text_fn = Function::new(ctx.clone(), |path: String| {
-        fs::read_to_string(&path).ok()
-    })?;
+    let read_text_fn = Function::new(ctx.clone(), |path: String| fs::read_to_string(&path).ok())?;
     fs_obj.set("read_text", read_text_fn)?;
 
     // launcher.fs.write(path, data) -> boolean (支持 String, ArrayBuffer, Uint8Array)
@@ -146,9 +145,7 @@ pub fn register_fs<'js>(ctx: &Ctx<'js>, launcher: &Object<'js>) -> Result<(), rq
     fs_obj.set("mkdir", mkdir_fn)?;
 
     // launcher.fs.exists(path) -> boolean
-    let exists_fn = Function::new(ctx.clone(), |path: String| {
-        Path::new(&path).exists()
-    })?;
+    let exists_fn = Function::new(ctx.clone(), |path: String| Path::new(&path).exists())?;
     fs_obj.set("exists", exists_fn)?;
 
     // launcher.fs.list(path) -> Array<{ name, path, is_dir, is_file, size }> | null
@@ -168,7 +165,10 @@ pub fn register_fs<'js>(ctx: &Ctx<'js>, launcher: &Object<'js>) -> Result<(), rq
                 item.set("name", entry.file_name().to_string_lossy().to_string())?;
                 item.set("path", p.to_string_lossy().to_string())?;
                 item.set("is_dir", meta.as_ref().map(|m| m.is_dir()).unwrap_or(false))?;
-                item.set("is_file", meta.as_ref().map(|m| m.is_file()).unwrap_or(false))?;
+                item.set(
+                    "is_file",
+                    meta.as_ref().map(|m| m.is_file()).unwrap_or(false),
+                )?;
                 item.set("size", meta.as_ref().map(|m| m.len()).unwrap_or(0))?;
                 arr.set(idx, item)?;
                 idx += 1;

@@ -5,27 +5,27 @@ pub fn register_env<'js>(ctx: &Ctx<'js>, launcher: &Object<'js>) -> Result<(), r
     let raw_env_obj = Object::new(ctx.clone())?;
 
     // launcher.env.get(name: string) -> string | null
-    let get_fn = Function::new(ctx.clone(), |name: String| {
-        std::env::var(name).ok()
-    })?;
+    let get_fn = Function::new(ctx.clone(), |name: String| std::env::var(name).ok())?;
     raw_env_obj.set("get", get_fn)?;
 
     // launcher.env.set(name: string, value: string) -> void
     let set_fn = Function::new(ctx.clone(), |name: String, value: String| {
-        unsafe { std::env::set_var(name, value); }
+        unsafe {
+            std::env::set_var(name, value);
+        }
         Ok::<_, rquickjs::Error>(())
     })?;
     raw_env_obj.set("set", set_fn)?;
 
     // launcher.env.has(name: string) -> boolean
-    let has_fn = Function::new(ctx.clone(), |name: String| {
-        std::env::var(name).is_ok()
-    })?;
+    let has_fn = Function::new(ctx.clone(), |name: String| std::env::var(name).is_ok())?;
     raw_env_obj.set("has", has_fn)?;
 
     // launcher.env.remove(name: string) -> void
     let remove_fn = Function::new(ctx.clone(), |name: String| {
-        unsafe { std::env::remove_var(name); }
+        unsafe {
+            std::env::remove_var(name);
+        }
         Ok::<_, rquickjs::Error>(())
     })?;
     raw_env_obj.set("remove", remove_fn)?;
