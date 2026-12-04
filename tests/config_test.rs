@@ -146,3 +146,187 @@ fn test_plugin_path_defaults_to_plugins_dir() {
         std::path::PathBuf::from("custom/path/my_dir")
     );
 }
+
+// ============================================================================
+// 配置文件版本迁移
+// ============================================================================
+
+use one_launcher::config::migration::{self, CONFIG_VERSION};
+
+/// 一份典型的「落后」配置：没有 config_version，没有 auto_start，
+/// 缺少 apps/log/network 段，同时带着用户自己的注释、改过的值与自定义插件。
+const LEGACY_CONFIG: &str = r#"# 用户自己写的头部注释
+[general]
+# 用户自定义注释：快捷键
+hotkey = "Ctrl+Space"
+hide_on_blur = false
+clear_on_show = true
+max_results = 12
+plugin_debounce_ms = 150
+
+[appearance]
+width = 720
+
+[plugins.everything]
+enabled = true
+prefix = "fs:"
+
+[plugins.everything.config]
+max_results = 42
+"#;
+
+fn migration_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "one_launcher_migration_{}_{}",
+        name,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn test_migration_fills_missing_keys_and_preserves_user_content() {
+    let dir = migration_dir("fill");
+    let path = dir.join("config.toml");
+    fs::write(&path, LEGACY_CONFIG).unwrap();
+
+    let outcome = migration::migrate_if_needed(&path)
+        .unwrap()
+        .expect("落后的配置应当触发迁移");
+    assert!(!outcome.recovered);
+    assert!(
+        outcome.added.iter().any(|key| key == "general.auto_start"),
+        "应当补入 general.auto_start，实际补入: {:?}",
+        outcome.added
+    );
+    assert!(
+        outcome
+            .added
+            .iter()
+            .any(|key| key == "network" || key.starts_with("network.")),
+        "缺失的整段配置也应补入，实际补入: {:?}",
+        outcome.added
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&format!("config_version = \"{CONFIG_VERSION}\"")));
+    assert!(text.contains("auto_start = false"));
+    assert!(
+        text.contains("proxy = \"\""),
+        "整段补入时应带上模板里的键值"
+    );
+    assert!(
+        text.contains("HTTP/HTTPS 请求代理地址"),
+        "整段补入时应带上模板里的注释"
+    );
+    assert!(
+        text.contains("是否随 Windows 登录自动启动"),
+        "补入的配置项应携带模板注释"
+    );
+
+    // 用户原有内容一字不动
+    assert!(text.contains("# 用户自己写的头部注释"));
+    assert!(text.contains("# 用户自定义注释：快捷键"));
+    assert!(text.contains("hotkey = \"Ctrl+Space\""));
+    assert!(text.contains("width = 720"));
+    assert!(text.contains("[plugins.everything]"));
+    assert!(text.contains("max_results = 42"));
+
+    // 迁移结果仍然可以正常解析
+    let parsed = ConfigManager::read_config_from_file(&path).unwrap();
+    assert_eq!(parsed.general.hotkey, "Ctrl+Space");
+    assert!(!parsed.general.auto_start);
+    assert_eq!(parsed.general.max_results, 12);
+    assert_eq!(parsed.appearance.width, 720);
+    assert_eq!(
+        parsed.plugins["everything"]
+            .config
+            .get("max_results")
+            .and_then(|value| value.as_integer()),
+        Some(42)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_migration_is_idempotent() {
+    let dir = migration_dir("idempotent");
+    let path = dir.join("config.toml");
+    fs::write(&path, LEGACY_CONFIG).unwrap();
+
+    assert!(migration::migrate_if_needed(&path).unwrap().is_some());
+    let after_first = fs::read_to_string(&path).unwrap();
+
+    assert!(
+        migration::migrate_if_needed(&path).unwrap().is_none(),
+        "版本一致后不应再次迁移"
+    );
+    assert_eq!(
+        after_first,
+        fs::read_to_string(&path).unwrap(),
+        "重复迁移不应改动文件内容"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_migration_skips_newer_config_version() {
+    let dir = migration_dir("newer");
+    let path = dir.join("config.toml");
+    let newer = "config_version = \"99.0.0\"\n\n[general]\nhotkey = \"Alt+Space\"\n";
+    fs::write(&path, newer).unwrap();
+
+    assert!(
+        migration::migrate_if_needed(&path).unwrap().is_none(),
+        "配置版本高于程序时不应降级写回"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_migration_recovers_broken_config() {
+    let dir = migration_dir("broken");
+    let path = dir.join("config.toml");
+    fs::write(&path, "这不是合法的 TOML [[[\n").unwrap();
+
+    let outcome = migration::migrate_if_needed(&path)
+        .unwrap()
+        .expect("损坏的配置应当触发重建");
+    assert!(outcome.recovered);
+
+    let backup = outcome.backup.expect("应当生成备份");
+    assert!(backup.exists());
+    assert!(
+        backup
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains(".broken-"))
+    );
+
+    // 重建后必须能正常加载
+    let parsed = ConfigManager::read_config_from_file(&path).unwrap();
+    assert_eq!(parsed.general.hotkey, "Alt+Space");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_template_config_version_matches_package_version() {
+    let doc: toml_edit::DocumentMut = default_config_content()
+        .parse()
+        .expect("默认模板必须是合法 TOML");
+
+    assert_eq!(
+        doc.as_table()
+            .get("config_version")
+            .and_then(|item| item.as_str()),
+        Some(CONFIG_VERSION),
+        "模板中的 config_version 必须与程序版本（Cargo.toml）保持一致"
+    );
+}

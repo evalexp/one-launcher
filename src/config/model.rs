@@ -41,6 +41,8 @@ pub struct GeneralConfig {
     pub max_results: usize,
     /// 插件输入防抖间隔时间 (毫秒)，默认 100ms
     pub plugin_debounce_ms: u32,
+    /// 是否随 Windows 登录自动启动（写入当前用户 Run 注册表项，可在任务管理器-启动中查看与禁用）
+    pub auto_start: bool,
 }
 
 impl Default for GeneralConfig {
@@ -51,6 +53,7 @@ impl Default for GeneralConfig {
             clear_on_show: true,
             max_results: 9,
             plugin_debounce_ms: 100,
+            auto_start: false,
         }
     }
 }

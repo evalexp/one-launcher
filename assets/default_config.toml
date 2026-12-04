@@ -3,6 +3,9 @@
 # 说明：修改配置保存后，可在系统托盘右键菜单中点击“重载配置”手动生效，无需重启程序。
 # ==============================================================================
 
+# 配置文件格式版本，与程序版本对齐，由程序在升级时自动维护，请勿手动修改
+config_version = "0.2.0"
+
 [general]
 # 全局呼出/隐藏快捷键 (支持 Alt+Space, Ctrl+Space, Win+Space 等)
 hotkey = "Alt+Space"
@@ -14,6 +17,9 @@ clear_on_show = true
 max_results = 8
 # 插件检索防抖时间 (毫秒)
 plugin_debounce_ms = 100
+# 是否随 Windows 登录自动启动
+# 写入当前用户注册表 Run 项，可在「任务管理器 → 启动」中看到 OneLauncher 并随时禁用
+auto_start = false
 
 [appearance]
 # 启动器窗口宽度 (像素，最小为 500)

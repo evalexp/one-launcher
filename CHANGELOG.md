@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.2.0] - 2026-12-04
+
+### Features
+- **GPUI-Kit 界面重构**：
+  - 基于 `gpui-kit` 重写启动器窗口，深色现代风格，并针对不同分辨率做自适应布局。
+  - 列表默认只渲染 `general.max_results` 条，超出部分通过滚动查看；移除放大镜图标与占位提示，输入文字与结果标题对齐。
+  - 应用启动改由后台线程委托（优先 `IShellDispatch2`，失败降级 `ShellExecuteExW`），并对 COM/Shell 调用做 panic 隔离，确认后 UI 立即隐藏。
+- **Everything 插件结果上限**：新增插件级 `max_results`（默认 50，硬上限 500），与 `general.max_results` 独立，避免一次性构造超大结果集。
+- **开机自启动**：新增 `general.auto_start`，写入当前用户 `Run` 注册表项，可在「任务管理器 → 启动」中看到并随时禁用；不会清除用户在任务管理器中的禁用标记。
+- **exe 图标与版本信息**：新增 `build.rs`，将多尺寸图标与 `VERSIONINFO`（产品名、描述、版本）嵌入可执行文件。
+- **配置文件版本化与迁移**：配置文件新增顶层 `config_version`（与程序版本对齐）。旧配置启动时自动备份并就地补齐模板新增项（保留注释、用户自定义值与 `[plugins.*]` 段）；无法解析的配置会备份后重建，不再导致程序无法启动。
+
+### Fixes
+- 移除窗口 caption 边框与系统圆角/阴影，面板与客户区严格重合，消除圆角外侧的方框色差。
+
 ## [v0.1.1-pre] - 2026-10-30
 
 ### Features

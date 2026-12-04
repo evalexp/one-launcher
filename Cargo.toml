@@ -1,6 +1,6 @@
 [package]
 name = "one-launcher"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 authors = ["Evalexp"]
 description = "A blazingly fast, lightweight launcher for Windows with Everything integration"
@@ -9,6 +9,8 @@ description = "A blazingly fast, lightweight launcher for Windows with Everythin
 # 序列化与配置
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
+# 配置迁移：保留注释与格式的 TOML 就地编辑
+toml_edit = "0.22"
 
 # 目录
 dirs = "5.0"
@@ -62,6 +64,10 @@ features = [
     "Win32_Globalization",
     "Win32_System_Diagnostics_Debug",
 ]
+
+# 嵌入 exe 图标与版本信息
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

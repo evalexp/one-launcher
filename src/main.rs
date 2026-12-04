@@ -108,8 +108,24 @@ fn main() {
     }
 
     info!("OneLauncher 正在启动...");
-    info!("配置文件: {:?}", config_mgr.path());
+    info!(
+        "配置文件: {:?}（格式版本 {}）",
+        config_mgr.path(),
+        one_launcher::config::migration::CONFIG_VERSION
+    );
+    // 配置文件迁移在日志系统就绪前完成，这里补上迁移详情
+    config_mgr.report_migration();
     info!("全局热键: {}", cfg.general.hotkey);
+
+    // 4.1 同步开机自启动项（当前用户 Run 注册表键），以配置文件为唯一事实来源
+    match one_launcher::autostart::sync(cfg.general.auto_start) {
+        Ok(one_launcher::autostart::SyncOutcome::Unchanged) => {}
+        Ok(outcome) => info!(
+            "开机自启动: {:?}（auto_start={}）",
+            outcome, cfg.general.auto_start
+        ),
+        Err(err) => tracing::warn!("同步开机自启动失败: {}", err),
+    }
 
     // 5. 初始化应用索引管理器
     let app_indexer = AppIndexManager::new(&cfg.apps);

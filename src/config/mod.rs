@@ -1,3 +1,4 @@
+pub mod migration;
 pub mod model;
 pub mod template;
 
@@ -5,12 +6,12 @@ pub use model::{
     AppConfig, AppearanceConfig, AppsConfig, GeneralConfig, LogConfig, NetworkConfig, PluginConfig,
 };
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::info;
+use tracing::{info, warn};
 
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
@@ -21,11 +22,18 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 #[cfg(windows)]
 use windows::core::{HSTRING, PCWSTR};
 
+/// 本次启动发生的配置迁移，等日志系统就绪后再输出
+enum MigrationReport {
+    Outcome(migration::MigrationOutcome),
+    Failed(String),
+}
+
 /// 配置管理器，管理全局配置的生命周期与手动重载
 #[derive(Clone)]
 pub struct ConfigManager {
     path: PathBuf,
     current: Arc<RwLock<AppConfig>>,
+    pending_migration: Arc<Mutex<Option<MigrationReport>>>,
 }
 
 impl ConfigManager {
@@ -34,13 +42,38 @@ impl ConfigManager {
         let path = Self::detect_config_path();
         Self::ensure_file_exists(&path)?;
 
-        let config = Self::read_config_from_file(&path)?;
-        info!("配置文件: {:?}", path);
+        // 迁移发生在日志系统初始化之前，结果先暂存，由 report_migration 输出
+        let pending = run_migration(&path);
+
+        let config = match Self::read_config_from_file(&path) {
+            Ok(config) => config,
+            Err(err) => {
+                // 迁移已覆盖解析失败的情况，这里再兜底一次，保证程序不会因配置损坏而无法启动
+                warn!("配置文件读取失败（{err}），备份后重建为默认配置");
+                migration::recover_broken(&path)
+                    .map_err(|err| format!("重建配置文件失败 ({path:?}): {err}"))?;
+                Self::read_config_from_file(&path)?
+            }
+        };
 
         Ok(Self {
             path,
             current: Arc::new(RwLock::new(config)),
+            pending_migration: Arc::new(Mutex::new(pending)),
         })
+    }
+
+    /// 输出本次启动的配置迁移结果，需在日志系统初始化之后调用
+    pub fn report_migration(&self) {
+        let Some(report) = self.pending_migration.lock().take() else {
+            return;
+        };
+        match report {
+            MigrationReport::Outcome(outcome) => log_migration_outcome(&outcome),
+            MigrationReport::Failed(err) => {
+                warn!("配置迁移失败，继续使用当前文件: {err}");
+            }
+        }
     }
 
     /// 获取当前生效的配置快照
@@ -56,6 +89,12 @@ impl ConfigManager {
     /// 手动从磁盘重新加载最新配置文件并替换当前状态
     pub fn reload(&self) -> Result<AppConfig, String> {
         info!("重新读取配置文件: {:?}", self.path);
+        if let Some(report) = run_migration(&self.path) {
+            match report {
+                MigrationReport::Outcome(outcome) => log_migration_outcome(&outcome),
+                MigrationReport::Failed(err) => warn!("配置迁移失败: {err}"),
+            }
+        }
         let new_config = Self::read_config_from_file(&self.path)?;
         {
             let mut lock = self.current.write();
@@ -152,5 +191,37 @@ impl ConfigManager {
             info!("生成默认配置文件: {:?}", path);
         }
         Ok(())
+    }
+}
+
+/// 执行迁移，把结果留给日志系统就绪后输出
+fn run_migration(path: &Path) -> Option<MigrationReport> {
+    match migration::migrate_if_needed(path) {
+        Ok(Some(outcome)) => Some(MigrationReport::Outcome(outcome)),
+        Ok(None) => None,
+        Err(err) => Some(MigrationReport::Failed(err)),
+    }
+}
+
+fn log_migration_outcome(outcome: &migration::MigrationOutcome) {
+    if outcome.recovered {
+        warn!(
+            "配置文件无法解析，已备份到 {:?} 并重建为默认配置",
+            outcome.backup
+        );
+        return;
+    }
+
+    info!(
+        "配置文件已从 {} 迁移到 {}，补入 {} 个配置项",
+        outcome.from,
+        migration::CONFIG_VERSION,
+        outcome.added.len()
+    );
+    for key in &outcome.added {
+        info!("  + {key}");
+    }
+    if let Some(backup) = &outcome.backup {
+        info!("  原文件已备份: {:?}", backup);
     }
 }

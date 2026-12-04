@@ -25,23 +25,23 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::Graphics::Dwm::{
-    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
     IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINDOW_EX_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_CAPTION, WS_POPUP,
+    SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
+    WM_USER, WNDCLASSW, WS_CAPTION, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -59,7 +59,6 @@ const LIST_PADDING: f32 = 6.0;
 const EMPTY_STATE_HEIGHT: f32 = 64.0;
 const FOOTER_HEIGHT: f32 = 34.0;
 const DIVIDER_HEIGHT: f32 = 1.0;
-const CARD_RADIUS: f32 = 16.0;
 
 const COLOR_CARD_TOP: u32 = 0x1B1B21;
 const COLOR_CARD_BOTTOM: u32 = 0x121216;
@@ -608,6 +607,12 @@ impl LauncherView {
                 HIDE_ON_BLUR.store(new_cfg.general.hide_on_blur, Ordering::Relaxed);
                 *hotkey_text().lock() = new_cfg.general.hotkey.clone();
 
+                match crate::autostart::sync(new_cfg.general.auto_start) {
+                    Ok(crate::autostart::SyncOutcome::Unchanged) => {}
+                    Ok(outcome) => info!("开机自启动: {:?}", outcome),
+                    Err(err) => warn!("同步开机自启动失败: {}", err),
+                }
+
                 post_to_tray(WM_APP_RELOAD_HOTKEY, 0, 0);
 
                 self.app_indexer.reload(&new_cfg.apps);
@@ -818,6 +823,8 @@ impl Render for LauncherView {
                 .into_any_element()
         };
 
+        // 窗口本身是矩形，Windows 会沿矩形绘制阴影；面板若做圆角，四角外侧必然
+        // 透出方框轮廓形成色差，因此这里直接用直角，让面板与客户区严格重合。
         let card = v_flex()
             .size_full()
             .bg(linear_gradient(
@@ -825,7 +832,6 @@ impl Render for LauncherView {
                 linear_color_stop(rgb(COLOR_CARD_TOP), 0.0),
                 linear_color_stop(rgb(COLOR_CARD_BOTTOM), 1.0),
             ))
-            .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(rgb(COLOR_BORDER).opacity(0.85))
             .overflow_hidden()
@@ -1155,7 +1161,6 @@ fn configure_theme(cx: &mut App) {
     theme.border = rgb(COLOR_BORDER).into();
     theme.input = rgb(COLOR_BORDER).into();
     theme.radius = px(8.0);
-    theme.radius_lg = px(CARD_RADIUS);
     theme.focus_ring = false;
 }
 
