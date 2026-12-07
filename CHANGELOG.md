@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.2.2] - 2026-12-07
+
+### Fixes
+- **plugin-manager 配置写入位置**：修复 `pm: install` 把插件配置写进 `config.toml` 注释示例区的问题。此前使用正则定位 `[plugins.<id>]`，会命中模板中注释掉的示例行，导致注释块被真实配置覆盖。现改为逐行表头扫描（跳过注释与字符串内容），存在时只替换主段并保留 `[plugins.<id>.config]` 子表，不存在时追加到文件末尾；`enable` / `disable` / `uninstall` 复用同一套段落定位逻辑。
+
 ## [v0.2.1] - 2026-12-07
 
 ### Performance

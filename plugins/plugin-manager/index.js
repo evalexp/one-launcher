@@ -453,7 +453,143 @@ function isPresetIcon(name) {
 }
 
 /**
- * 在 config.toml 中写入或更新插件配置段
+ * 扫描 TOML 文本中的表头行（跳过注释与字符串内容），返回 [{ name, line, array }]。
+ *
+ * 只识别行首（允许前导空白）的 `[table]` / `[[array]]`，因此注释里出现的
+ * `# [plugins.xxx]` 示例不会被误判成真实配置段。
+ */
+function scanTomlHeaders(content) {
+  const lines = content.split("\n");
+  const headers = [];
+  let multi = null; // 当前所处的多行字符串定界符
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let j = 0;
+    let inBasic = false;
+    let inLiteral = false;
+    let escaped = false;
+    let headerStart = -1;
+
+    while (j < line.length) {
+      const ch = line[j];
+
+      if (multi) {
+        if (ch === "\\" && multi === '"""') {
+          j += 2;
+          continue;
+        }
+        if (line.startsWith(multi, j)) {
+          multi = null;
+          j += 3;
+          continue;
+        }
+        j += 1;
+        continue;
+      }
+
+      if (inBasic) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inBasic = false;
+        }
+        j += 1;
+        continue;
+      }
+
+      if (inLiteral) {
+        if (ch === "'") inLiteral = false;
+        j += 1;
+        continue;
+      }
+
+      // 行内注释之后不再有表头
+      if (ch === "#") break;
+
+      if (ch === '"') {
+        if (line.startsWith('"""', j)) {
+          multi = '"""';
+          j += 3;
+          continue;
+        }
+        inBasic = true;
+        j += 1;
+        continue;
+      }
+
+      if (ch === "'") {
+        if (line.startsWith("'''", j)) {
+          multi = "'''";
+          j += 3;
+          continue;
+        }
+        inLiteral = true;
+        j += 1;
+        continue;
+      }
+
+      if (ch === "[") {
+        headerStart = j;
+        break;
+      }
+
+      if (ch === " " || ch === "\t") {
+        j += 1;
+        continue;
+      }
+
+      // 其它字符说明这是键值行
+      break;
+    }
+
+    if (headerStart === -1) continue;
+
+    const close = line.indexOf("]", headerStart);
+    if (close === -1) continue;
+
+    let name = line.slice(headerStart + 1, close).trim();
+    const isArray = name.startsWith("[");
+    if (isArray) name = name.slice(1).trim();
+    if (!name) continue;
+
+    headers.push({ name, line: i, array: isArray });
+  }
+
+  return headers;
+}
+
+/** 把值序列化为 TOML 基本字符串（JSON 转义与 TOML 兼容） */
+function tomlString(value) {
+  return JSON.stringify(String(value === undefined || value === null ? "" : value));
+}
+
+/** 返回指定表头的行区间 [start, end)，end 为下一个表头或文件末尾 */
+function findSection(headers, name, totalLines) {
+  for (let i = 0; i < headers.length; i++) {
+    if (headers[i].name !== name) continue;
+    const end = i + 1 < headers.length ? headers[i + 1].line : totalLines;
+    return { start: headers[i].line, end };
+  }
+  return null;
+}
+
+/** 去掉行尾多余空行，避免重复追加时不断堆叠 */
+function trimTrailingBlankLines(lines) {
+  const result = lines.slice();
+  while (result.length > 0 && result[result.length - 1].trim() === "") {
+    result.pop();
+  }
+  return result;
+}
+
+/**
+ * 在 config.toml 中写入或更新插件配置段。
+ *
+ * 采用「表头扫描 + 行区间替换」而非正则：正则会把注释示例里的
+ * `# [plugins.xxx]` 当成真实配置段，导致配置被写进注释区域。
  */
 function addPluginToConfig(id, name, prefix, relPath) {
   const configPath = launcher.app && launcher.app.config_path;
@@ -462,22 +598,34 @@ function addPluginToConfig(id, name, prefix, relPath) {
     return;
   }
 
-  let content = launcher.fs.read_text(configPath) || "";
-  const sectionHeader = `[plugins.${id}]`;
-  const newSection = `\n[plugins.${id}]\nenabled = true\nprefix = "${prefix}"\nname = "${name}"\npath = "${relPath}"\n`;
+  const content = launcher.fs.read_text(configPath) || "";
+  const lines = content.split("\n");
+  const headers = scanTomlHeaders(content);
+  const section = findSection(headers, `plugins.${id}`, lines.length);
 
-  const regex = new RegExp(`\\[plugins\\.${id}\\][\\s\\S]*?(?=(\\n\\[|$))`);
-  if (regex.test(content)) {
-    content = content.replace(regex, `[plugins.${id}]\nenabled = true\nprefix = "${prefix}"\nname = "${name}"\npath = "${relPath}"\n`);
-  } else {
-    if (!content.endsWith("\n")) {
-      content += "\n";
+  const block = [
+    `[plugins.${id}]`,
+    "enabled = true",
+    `prefix = ${tomlString(prefix)}`,
+    `name = ${tomlString(name)}`,
+    `path = ${tomlString(relPath)}`,
+  ];
+
+  let next;
+  if (section) {
+    // 只替换主段，保留 [plugins.<id>.xxx] 子表以及段外内容
+    next = [...lines.slice(0, section.start), ...block, ""];
+    if (section.end < lines.length) {
+      next.push(...lines.slice(section.end));
     }
-    content += newSection;
+  } else {
+    // 追加到文件末尾，与既有内容保留一个空行
+    next = trimTrailingBlankLines(lines);
+    next.push("", ...block, "");
   }
 
-  launcher.fs.write(configPath, content);
-  console.info(`已更新配置文件中的 ${sectionHeader} 配置段`);
+  launcher.fs.write(configPath, next.join("\n"));
+  console.info(`已更新配置文件中的 [plugins.${id}] 配置段`);
 }
 
 /**
@@ -490,55 +638,37 @@ function setPluginEnabled(id, enabled) {
     return false;
   }
 
-  let content = launcher.fs.read_text(configPath) || "";
+  const content = launcher.fs.read_text(configPath) || "";
   const lines = content.split("\n");
-  const newLines = [];
-  let inTargetSection = false;
-  let sectionFound = false;
-  let enabledLineModified = false;
+  const headers = scanTomlHeaders(content);
+  const section = findSection(headers, `plugins.${id}`, lines.length);
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed.startsWith("#") && trimmed === `[plugins.${id}]`) {
-      inTargetSection = true;
-      sectionFound = true;
-      newLines.push(line);
-      continue;
-    }
-
-    if (inTargetSection) {
-      if (!trimmed.startsWith("#") && trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        if (!enabledLineModified) {
-          newLines.push(`enabled = ${enabled}`);
-          enabledLineModified = true;
-        }
-        inTargetSection = false;
-      } else if (trimmed.startsWith("enabled")) {
-        newLines.push(`enabled = ${enabled}`);
-        enabledLineModified = true;
-        continue;
+  let next;
+  if (section) {
+    const body = lines.slice(section.start + 1, section.end);
+    let replaced = false;
+    const newBody = body.map((line) => {
+      const trimmed = line.trim();
+      if (!replaced && !trimmed.startsWith("#") && /^enabled\s*=/.test(trimmed)) {
+        replaced = true;
+        return `enabled = ${enabled}`;
       }
-    }
-    newLines.push(line);
+      return line;
+    });
+    if (!replaced) newBody.unshift(`enabled = ${enabled}`);
+
+    next = [
+      ...lines.slice(0, section.start),
+      lines[section.start],
+      ...newBody,
+      ...lines.slice(section.end),
+    ];
+  } else {
+    next = trimTrailingBlankLines(lines);
+    next.push("", `[plugins.${id}]`, `enabled = ${enabled}`, "");
   }
 
-  if (inTargetSection && !enabledLineModified) {
-    newLines.push(`enabled = ${enabled}`);
-    enabledLineModified = true;
-  }
-
-  if (!sectionFound) {
-    if (newLines.length > 0 && newLines[newLines.length - 1].trim() !== "") {
-      newLines.push("");
-    }
-    newLines.push(`[plugins.${id}]`);
-    newLines.push(`enabled = ${enabled}`);
-  }
-
-  const newContent = newLines.join("\n").replace(/\n{3,}/g, "\n\n");
-  launcher.fs.write(configPath, newContent);
+  launcher.fs.write(configPath, next.join("\n"));
   console.info(`已更新插件 [${id}] enabled = ${enabled}`);
 
   if (launcher.app && launcher.app.reload) {
@@ -548,7 +678,7 @@ function setPluginEnabled(id, enabled) {
 }
 
 /**
- * 从 config.toml 中移除指定插件段
+ * 从 config.toml 中移除指定插件段（含所有 [plugins.<id>.*] 子表）
  */
 function removePluginFromConfig(id) {
   const configPath = launcher.app && launcher.app.config_path;
@@ -556,34 +686,41 @@ function removePluginFromConfig(id) {
     return;
   }
 
-  let content = launcher.fs.read_text(configPath) || "";
+  const content = launcher.fs.read_text(configPath) || "";
   const lines = content.split("\n");
-  const newLines = [];
-  let inTargetSection = false;
+  const headers = scanTomlHeaders(content);
+  const prefix = `plugins.${id}`;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
+  // 收集需要删除的行区间，相邻区间合并
+  const ranges = [];
+  for (let i = 0; i < headers.length; i++) {
+    const name = headers[i].name;
+    if (name !== prefix && !name.startsWith(prefix + ".")) continue;
 
-    // 只有非注释行完全匹配 [plugins.<id>] 或 [plugins.<id>.xxx] 才进入目标段
-    if (!trimmed.startsWith("#") && (trimmed === `[plugins.${id}]` || trimmed.startsWith(`[plugins.${id}.`))) {
-      inTargetSection = true;
-      continue;
+    const start = headers[i].line;
+    const end = i + 1 < headers.length ? headers[i + 1].line : lines.length;
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] >= start) {
+      last[1] = Math.max(last[1], end);
+    } else {
+      ranges.push([start, end]);
     }
-
-    if (inTargetSection) {
-      if (!trimmed.startsWith("#") && trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        // 进入下一个非注释配置节，退出跳过状态
-        inTargetSection = false;
-      } else {
-        continue; // 跳过目标配置节的内容
-      }
-    }
-
-    newLines.push(line);
   }
 
-  const newContent = newLines.join("\n").replace(/\n{3,}/g, "\n\n");
+  if (ranges.length === 0) {
+    console.warn(`配置文件中不存在 [plugins.${id}] 配置段`);
+    return;
+  }
+
+  const kept = [];
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    kept.push(...lines.slice(cursor, start));
+    cursor = end;
+  }
+  kept.push(...lines.slice(cursor));
+
+  const newContent = kept.join("\n").replace(/\n{3,}/g, "\n\n");
   launcher.fs.write(configPath, newContent);
   console.info(`已从配置文件中彻底移除 [plugins.${id}] 声明`);
 }
