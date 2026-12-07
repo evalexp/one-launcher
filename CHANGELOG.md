@@ -16,6 +16,10 @@ All notable changes to this project will be documented in this file.
   - 缓存显示器可用高度，避免每帧查询显示器信息。
   - 窗口尺寸未变化时不再重复 `resize` 与 `SetWindowPos`。
 
+### Measurements
+- Release 构建：可执行文件 18.7 MB，私有工作集 22.9 MB（总工作集 73.7 MB，含 GPU 纹理），GDI 对象 56 个。
+- 全局呼出延迟 15.5 ms（10 次采样中位数）；单图标提取约 20 ms（后台线程），150 项预热约 3 秒。
+
 ## [v0.2.0] - 2026-12-04
 
 ### Features

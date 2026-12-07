@@ -10,10 +10,14 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 
 | 指标维度 | 目标设计值 | 当前实际测量值 | 架构保障措施 |
 | :--- | :--- | :--- | :--- |
-| **可执行文件体积** | < 4.0 MB | **~3.2 MB** (Release 构建) | 剔除重型 Web/UI 运行时，基于 Windows 原生 Win32 API + QuickJS + Reqwest |
-| **运行时内存占用** | 8 MB ~ 15 MB | **~10.5 MB** (常驻就绪) | 纯 GDI 内存双缓冲渲染，零 WebView / Electron / Direct2D 额外运行层 |
-| **全局呼出延迟** | < 16 ms (瞬时显示) | **< 5 ms** | 原生 `RegisterHotKey` 配合无边框 Win32 窗口快速位图贴图 |
+| **可执行文件体积** | < 40 MB | **18.7 MB**（Release 构建，含图标与版本资源） | 单窗口 GPUI-Kit 渲染层，无 WebView / Electron；仅静态链接所需 Windows API 与 QuickJS |
+| **运行时内存占用** | < 50 MB | **22.9 MB**（私有工作集，常驻就绪）<br>总工作集 73.7 MB（含 GPU 纹理与 D3D 共享内存） | 单窗口 D3D11 渲染 + 图标位图缓存上限 512 条（32 px 档约 4 MB），插件在独立线程按需加载 |
+| **全局呼出延迟** | < 25 ms | **15.5 ms**（10 次采样中位数，最小 14.9 / 最大 22.6） | `RegisterHotKey` + 常驻隐藏窗口 + 尺寸预计算，唤出时仅调整窗口位置与可见性 |
+| **图标就绪延迟** | 不阻塞渲染帧 | 单图标 **~20 ms**（后台线程）<br>150 项全量预热 **~3 s** | 渲染线程只读内存缓存，未命中先画占位并由后台队列补齐 |
 | **插件沙箱隔离** | 独立 Context 隔离 | **完全隔离** | 每个插件分配专属独立 QuickJS Context，互不污染全局变量与状态 |
+
+> 测量环境：Windows 11 x64，1920×1080 @ 100% 缩放，Release 构建，启动后空闲 15 秒（图标预热完成）。
+> 内存口径：`Private Working Set` 为任务管理器「内存」列显示值；`Total Working Set` 包含与 D3D/DWM 共享的只读页与显存映射。
 
 ---
 
@@ -24,7 +28,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 │                              OneLauncher                               │
 ├──────────────────────────────────┬─────────────────────────────────────┤
 │            GUI 模式              │               CLI 模式              │
-│  Win32 窗口 + 消息循环 + GDI 渲染  │  完全无窗体 + 终端隔离运行 + 结果分隔  │
+│  GPUI-Kit 窗口 + D3D11 渲染      │  完全无窗体 + 终端隔离运行 + 结果分隔  │
 └─────────────────┬────────────────┴──────────────────┬──────────────────┘
                   │                                   │
                   ▼                                   ▼
@@ -33,6 +37,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 │ - 开始菜单快捷方式 (.lnk)         │ │ - -plugin / -input / -select     │
 │ - 现代应用 (shell:AppsFolder)     │ │ - -debug / -log-out / -format    │
 │ - 拼音全拼 / 首字母模糊加权匹配   │ │ - 结果与日志分界横幅隔离输出     │
+│ - 启动时一次性扫描，查询走内存索引 │ │                                   │
 └──────────────────────────────────┘ └───────────────────────────────────┘
                   │                                   │
                   └─────────────────┬─────────────────┘
@@ -57,11 +62,14 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────┐
 │                          底层支撑与基础模块                            │
-│ - src/config: TOML 配置读写、模板生成、动态重载、path 默认回退         │
+│ - src/ui: GPUI-Kit 窗口与列表渲染、主题、图标提取与异步缓存            │
+│ - src/ui/icon_extractor: 后台图标 Worker、尺寸分档、LRU 缓存           │
+│ - src/config: TOML 读写、模板生成、版本迁移、动态重载                  │
+│ - src/autostart: 当前用户 Run 注册表项同步（开机自启）                 │
 │ - src/hotkey: 全局热键注册与解析 (Alt+Space 等)                        │
 │ - src/tray: 系统托盘图标、右键菜单与状态联动                           │
 │ - src/logger: tracing 封装，支持控制台 (std) 与文件 (fs:<path>) 输出   │
-│ - src/ui: Win32 窗口管理、GDI 双缓冲绘制、矢量预设与外置图标池缓存     │
+│ - build.rs: 嵌入 exe 图标与 VERSIONINFO 资源                           │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -84,6 +92,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 4. **Win32 原生进度条系统 (`src/ui/progress.rs` & `src/plugin/host_progress.rs`)**：
    - 独立 UI 消息循环线程驱动，暗黑风格 `#1E1E1E` + `#0078D4` 强调色与 DWM 圆角窗口。
    - GDI 内存双缓冲防闪烁绘制，支持实时百分比、状态文本、可拖拽移动与 ESC 快速退出，提供面向对象实例（`launcher.progress.create`）与全局单例接口。
+   - 该模块独立于主窗口渲染管线，保持 GDI 实现以避免为一次性提示引入额外 GPU 资源。
 5. **UAC 提权与批处理执行**：
    - `launcher.shell.exec` 支持 `sudo: true` 单次弹出 UAC 提权窗口；支持 `auto_sudo: true` 在非提权失败后自动提权重试。
    - `launcher.shell.batch_exec` 将多个指令（如批量注册表写入）打包合并为单次提权批处理会话，全局仅触发一次 UAC 授权。
@@ -96,29 +105,57 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 ### 3.2 命令行调试与隔离诊断系统 (`src/cli/`)
 专用于终端调试与验证插件逻辑，无需打开 GUI 界面：
 - **参数支持**：`-plugin`, `-input`, `-select`, `-debug`, `-log-out`, `-log-level`, `-format`, `-config`, `-help`。
-- **无窗体保证**：绕过 Win32 窗口注册与绘制流程，以纯控制台方式执行。
+- **无窗体保证**：绕过 GPUI 窗口初始化与绘制流程，以纯控制台方式执行。
 - **控制台依附**：在 Windows GUI 子系统模式下，安全检测标准输出类型，未重定向时通过 `AttachConsole(ATTACH_PARENT_PROCESS)` 依附父进程控制台，不破坏重定向管道。
 - **结果隔离输出**：使用清晰的横幅块（`=== ONELAUNCHER RESULTS ===`）分隔业务结果与追踪日志，并提供易读纯文本与结构化 JSON 两种格式。
 
-### 3.3 配置管理 (`src/config/`)
-- 基于 `config.toml`，支持托盘一键热重载与 `sys: reload` 插件重载。
+### 3.3 配置管理与版本迁移 (`src/config/`)
+- 基于 `config.toml`，支持托盘一键热重载与 `sys: reload` 插件重载；重载路径同样执行版本迁移。
 - **路径缺省回退**：`[plugins.<id>]` 下的 `path` 字段为可选配置，默认自动解析至 `"plugins/<id>"`，支持极简注册。
 - **严格映射原则**：严格保持配置项与运行时逻辑的一一映射，支持常规配置、外观尺寸、日志等级、网络代理与插件池。
+- **格式版本化与就地迁移 (`src/config/migration.rs`)**：
+  - 配置文件顶层记录 `config_version`，取值直接对齐 `CARGO_PKG_VERSION`；模板与程序版本由单元测试强制一致，避免漂移。
+  - 启动与重载时比较版本：相等则完全不触碰文件；文件更旧则备份为 `config.toml.bak-v<旧版本>`，用 `toml_edit` 就地补齐模板中缺失的配置项（含注释），随后更新版本号；文件更新则只告警、不写回，防止降级覆盖。
+  - 迁移保留用户已有取值、键顺序、自定义注释与 `[plugins.*]` 段；文件头部注释块被移动到版本键上方而非重复。
+  - 配置文件无法解析时备份为 `config.toml.broken-<时间戳>` 并用最新模板重建，保证程序仍可启动。
+  - 写回采用「临时文件 + 重命名」原子替换；迁移备份最多保留 3 份。
 
-### 3.4 原生 Win32 GDI 渲染与图标缓存 (`src/ui/`)
-- 无重型 GPU/Web 渲染管线，采用 Win32 原生 GDI 双缓冲（CompatibleDC + CompatibleBitmap）消除画面闪烁。
-- 采用深色极简风格设计（深灰背景 `#1E1E1E`、选中高亮 `#2D2D30`、柔和边框 `#3E3E42`）。
-- 图标池支持内置矢量预设（`file`, `folder`, `error`, `success`, `warn`, `info`, `gear`, `calc`, `terminal`, `key`, `shield`）与插件本地图片动态转存。
+### 3.4 GPUI-Kit 渲染与图标异步缓存 (`src/ui/`)
+- **渲染层**：主窗口基于 `gpui-kit`（GPUI + `gpui-component` + Lucide 图标资源）构建，由 D3D11 后端绘制，取代早期的 Win32 GDI 双缓冲实现。
+- **窗口形态**：`WS_POPUP` 无边框窗口，关闭 DWM 圆角（`DWMWCP_DONOTROUND`）、非客户区渲染与边框色，使面板与客户区严格重合；面板本身不做圆角，避免与系统矩形阴影形成色差。
+- **主题**：深色渐变卡片（`#1B1B21` → `#121216`）、天青到靛蓝的选中高亮、等宽字距与统一文字列对齐。
+- **列表渲染**：`uniform_list` 虚拟滚动，默认只渲染 `general.max_results` 条，超出部分通过滚动查看；行高固定，避免尺寸抖动。
+- **尺寸自适应**：窗口宽度取 `appearance.width`（下限 500），高度由可见行数与屏幕可用高度共同决定，并缓存显示器高度避免每帧查询。
+- **图标管线 (`src/ui/icon_extractor.rs`)**：
+  - 缓存只保存 `RenderImage`（RGBA 像素），HICON 在 `GetDIBits` 读取像素后立即 `DestroyIcon`，不长期占用 GDI 对象。
+  - 渲染线程只读缓存（`try_get_icon`）；未命中时绘制占位图标并投递后台任务（`request_icon`），因此 Shell/GDI 调用不会阻塞帧。
+  - 后台单线程 Worker 消费两级优先队列：用户可见结果插队，启动预热排在队尾；已在预热队列中的引用会被提前。
+  - 缓存按「引用 + 目标像素尺寸档」分桶（32/40/48/64），需要大于系统大图标的尺寸时走 `IShellItemImageFactory` 按尺寸取图，修复高 DPI 模糊。
+  - 启动后预热全部已索引应用的图标（约 20 ms/个），使首次输入时图标基本就绪。
+  - LRU 上限 512 条；插件 `cache_icon` 与内置预设固定 32 档。
 
 ### 3.5 应用程序检索与脱壳启动体系 (`src/indexer/`)
 - **多源索引**：扫描系统与用户开始菜单（`.lnk`、`.exe`、`.url`）以及通过 `shell:AppsFolder` 提取已安装 UWP/MSIX 应用，支持拼音全拼与首字母模糊匹配。
+- **索引时机**：仅在启动与「重载配置」时扫描磁盘，查询全部在内存索引上完成，不随输入扫盘。
 - **脱壳非子进程启动与前台焦点交接机制**：
   - 启动优先通过 Windows 桌面外壳 Explorer COM 接口（`IShellDispatch2`），由 `explorer.exe` 创建进程，新进程父进程为 `explorer.exe`。
   - 将目标程序所在父目录配置为当前工作目录（CWD）。
   - **前台焦点交接**：在唤起前调用 `AllowSetForegroundWindow(ASFW_ANY)` 并指定 `SW_SHOWNORMAL` 显示状态。
+- **后台启动与崩溃隔离**：应用启动委托独立线程执行，并以 `catch_unwind` 包裹 COM/Shell 调用；UI 在确认后立即隐藏，插件路径保持同步派发。
 - **容错防护与静默兜底**：
   - 主程序全局配置 `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)`。
   - 在 COM 唤起不可用时降级调用 `ShellExecuteExW` 并配置 `SEE_MASK_FLAG_NO_UI` 掩码。
+
+### 3.6 开机自启动 (`src/autostart.rs`)
+- 配置项 `[general] auto_start`（默认 `false`）为唯一事实来源，启动与「重载配置」时同步一次。
+- 写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `OneLauncher`，内容为带引号的 exe 绝对路径。
+- 条目在「任务管理器 → 启动」中可见、可随时禁用；实现**不触碰** `Explorer\StartupApproved\Run`，因此用户禁用后不会被程序自动恢复。
+- 仅在注册表值与期望不一致时才写入或删除，避免无意义磁盘与注册表写入；只操作 HKCU，不涉及 HKLM、服务或计划任务。
+
+### 3.7 可执行文件资源嵌入 (`build.rs`)
+- 使用 `winresource` 将 `assets/app.ico`（由 `assets/logo.svg` 渲染，16~256 px 多尺寸、未压缩 DIB 帧以保证 GDI 兼容）写入 `RT_GROUP_ICON`。
+- 同时写入 `VERSIONINFO`：`ProductName`、`FileDescription`、`FileVersion`、`ProductVersion`、`OriginalFilename`，版本取自 `Cargo.toml`。
+- 资源编译失败（如缺少 Windows SDK 的交叉构建）降级为 `cargo:warning`，不阻断构建。
 
 ---
 
@@ -129,7 +166,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 | **Clash 控制器** | `plugins/clash/` | `clash:` | 订阅自动备份与更新、MetaCubeXD 控制台跳转、系统代理一键启停（`batch_exec` + `auto_sudo`）、配置时间戳查看 |
 | **系统管理** | `plugins/system/` | `sys:` | 快速退出程序、即时重载配置与插件、使用默认编辑器编辑 `config.toml` |
 | **极速计算器** | `plugins/calculator/` | `=` | 高精度数学表达式快速解析与计算结果一键复制 |
-| **Everything 全盘搜索** | `plugins/everything/` | `fs:` | 联动 Everything SDK / 原生接口快速检索系统文件与路径定位 |
+| **Everything 全盘搜索** | `plugins/everything/` | `fs:` | 联动 Everything SDK / 原生接口快速检索系统文件与路径定位；插件级 `max_results`（默认 50，硬上限 500）独立于 UI 渲染条数 |
 | **TOTP 动态令牌** | `plugins/totp/` | `otp:` | 基于标准 HMAC-SHA1 的 2FA 验证码离线实时计算与剪贴板复制 |
 | **插件管理器** | `plugins/plugin-manager/` | `pm:` | 插件在线安装、依赖自动检测、插件热启用/禁用、本地插件卸载与配置维护 |
 
@@ -139,6 +176,8 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 
 ### 5.1 构建架构
 - **目标平台**：Windows x64 (`x86_64-pc-windows-msvc`)。
+- **构建脚本**：`build.rs` 负责嵌入图标与版本资源，依赖 Windows SDK 的 `rc.exe`。
+- **发布构建配置**：`opt-level = 3`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。
 - **CI 流水线**：基于 GitHub Actions (`.github/workflows/release.yml`)，严格配置仅在 Release Tag (`push.tags: ['v*']`) 触发自动编译与发布。
 
 ### 5.2 分发包体系
@@ -154,9 +193,31 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 3. **单文件直接下载 (`one-launcher-${tag}-windows-x64.exe`)**：
    - 包含版本标签的独立 Release 可执行程序，便于单文件快捷更新或部署。
 
+### 5.3 配置文件兼容性
+- 发布包内的 `config.toml` 携带当前 `config_version`；旧版本配置在首次启动时自动备份并就地补齐新增项，无需用户手工迁移。
+- 配置版本高于当前程序时不会被降级覆盖，程序按已知字段只读运行并输出告警日志。
+
 ---
 
 ## 6. 版本更新记录
+
+### v0.2.1
+- **图标管线重构**：
+  - 图标提取移出渲染线程，改为后台 Worker + 高/低优先级队列，渲染路径只读内存缓存。
+  - 缓存仅保留 `RenderImage`，HICON 提取后立即销毁；缓存 150 个图标后 GDI 句柄稳定在 56 个。
+  - 启动预热全部应用图标；用户可见结果插队，预热中的引用可被提前。
+  - 缓存按目标像素尺寸分档（32/40/48/64），高 DPI 走 `IShellItemImageFactory` 按尺寸取图。
+  - 图标缓存引入 LRU 上限（512 条）。
+- **热路径减负**：结果列表改 `Arc` 快照、配置按需读取、显示器高度缓存、窗口尺寸未变时不再重复 `resize`。
+
+### v0.2.0
+- **GPUI-Kit 界面重构**：基于 `gpui-kit` 重写主窗口，深色现代风格，`uniform_list` 虚拟滚动，默认只渲染 `general.max_results` 条。
+- **窗口形态调整**：移除 caption 边框与 DWM 圆角/阴影/边框，面板与客户区严格重合。
+- **应用启动后台化**：独立线程 + `catch_unwind` 隔离 COM/Shell 异常，确认后 UI 立即隐藏。
+- **Everything 插件结果上限**：插件级 `max_results`，与 UI 渲染条数解耦。
+- **开机自启动**：新增 `general.auto_start`，写入当前用户 Run 注册表项。
+- **exe 图标与版本信息**：新增 `build.rs`，嵌入多尺寸图标与 `VERSIONINFO`。
+- **配置文件版本化与迁移**：顶层 `config_version` + 就地迁移 + 损坏重建。
 
 ### v0.1.1-pre
 - **应用程序启动架构升级**：

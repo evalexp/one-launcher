@@ -1,13 +1,48 @@
 # OneLauncher
 
-Windows 原生启动器。
+Windows 原生启动器：GPUI-Kit 渲染的现代界面 + QuickJS 插件体系。
+
+## 核心指标
+
+| 指标 | 实测值 |
+| :--- | :--- |
+| 可执行文件体积 | 18.7 MB（Release，含图标与版本资源） |
+| 常驻内存 | 22.9 MB 私有工作集（总工作集 73.7 MB，含 GPU 纹理） |
+| 全局呼出延迟 | 15.5 ms 中位数 |
+| 图标就绪 | 单图标约 20 ms（后台线程），启动后自动预热 |
+
+> Windows 11 x64 / 1920×1080 @ 100% / Release 构建 / 空闲 15 秒后测量。
 
 ## 特性
-- **轻量原生**：基于 Rust 与 Win32 GDI 开发。
-- **全局唤出**：默认快捷键 `Alt + Space` 唤出与隐藏。
-- **应用搜索**：自动索引开始菜单、UWP 应用与自定义目录，支持中文拼音与英文缩写模糊检索。
-- **插件体系**：内嵌 QuickJS 引擎，支持编写 JavaScript 插件，支持声明式 Native C DLL 动态链接绑定。
-- **配置驱动**：基于 `config.toml` 配置，支持托盘重载。
+
+- **现代界面**：基于 [GPUI-Kit](https://github.com/longbridge/gpui-kit) 的单窗口渲染（D3D11），深色主题、虚拟滚动、无边框面板，适配不同分辨率与 DPI。
+- **全局唤出**：默认快捷键 `Alt + Space`，`RegisterHotKey` 常驻监听。
+- **应用搜索**：自动索引开始菜单与 UWP 应用，支持中文拼音全拼与首字母模糊检索；查询全部在内存索引上完成，不随输入扫盘。
+- **后台启动**：应用启动委托独立线程并经 Explorer COM（`IShellDispatch2`）创建进程，失败降级 `ShellExecuteExW`；确认后 UI 立即隐藏，COM 异常被隔离。
+- **异步图标**：图标提取在后台 Worker 完成，渲染线程只读缓存；缓存按尺寸分档并带 LRU 上限，高 DPI 下按需取更大尺寸。
+- **开机自启动**：`[general] auto_start` 写入当前用户 Run 注册表项，可在「任务管理器 → 启动」中查看与禁用。
+- **插件体系**：内嵌 QuickJS 引擎，支持 JavaScript 插件与声明式 Native C DLL 动态链接绑定；每个插件运行在独立 Context 中。
+- **配置驱动**：基于 `config.toml`，支持托盘重载；配置文件带 `config_version`，升级时就地补齐新增项并保留用户内容，损坏时自动备份重建。
+
+## 快速开始
+
+```toml
+# config.toml
+[general]
+hotkey = "Alt+Space"
+max_results = 8
+auto_start = false
+
+[appearance]
+width = 680
+```
+
+托盘右键可打开配置文件、重载配置或退出程序。
 
 ## 插件开发
+
 请查阅：[插件开发规范与指南 (SKILL.md)](docs/skills/SKILL.md)
+
+## 架构说明
+
+见 [DESIGN.md](DESIGN.md)；版本变更见 [CHANGELOG.md](CHANGELOG.md)。

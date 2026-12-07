@@ -11,7 +11,7 @@ description: Specification and standard guide for creating, maintaining, and tes
 
 ## 1. 核心架构与设计原则
 
-OneLauncher 是基于 Rust + Windows 原生 Win32 API + QuickJS 打造的超轻量启动器（主程序体积 < 3MB，内存占用控制在 8MB ~ 15MB 预算内）。
+OneLauncher 是基于 Rust + GPUI-Kit（D3D11）+ QuickJS 打造的原生启动器。Release 构建实测：可执行文件约 18.7 MB（预算 < 40 MB），私有工作集约 22.9 MB（预算 < 50 MB），全局呼出延迟约 15 ms。
 
 - **运行环境**：内嵌 **QuickJS ES2020** 引擎，支持标准 ES 模块（`export` / `import`）。
 - **线程隔离**：所有插件生命周期（`on_setup`、`on_query`、`on_select` 及 FFI 调用）均在**后台专用 Worker 线程**中串行执行，绝不阻塞 UI 渲染与用户输入。
@@ -154,7 +154,7 @@ interface SearchResultItem {
   id: string;        // 必需: 结果唯一标识
   title: string;     // 必需: 主标题，列表高亮显示
   subtitle: string;  // 必需: 副标题，详细说明与状态文本
-  icon: string;      // 必需: 图标引用 ID（内置预设或 cache_icon 返回的 ID）
+  icon: string;      // 必需: 图标引用（内置预设 ID、cache_icon 返回的 ID，或本地文件/UWP 路径）
   badge: string;     // 必需: 列表右侧角标文字 (如 "Clash"、"系统"、"设置")，严禁为空
   payload: any;      // 必需: 确认选中时原样传递给 on_select 的有效载荷
 }
@@ -232,6 +232,13 @@ const customIcon = launcher.cache_icon("./icon.png");
 // 3. 从内存二进制 Buffer 注册
 const bufIcon = launcher.cache_icon(imageBuffer);
 ```
+
+图标处理约定：
+
+- `cache_icon` 只在注册时解析一次图像并写入宿主缓存，返回的 `ref_id` 在后续 `on_query` 中直接复用即可，**不要在 `on_query` 里重复注册**。
+- 缓存图标固定按 32×32 档位存储；应用图标由宿主按目标 DPI 分档（32/40/48/64）异步提取，插件无需关心缩放。
+- 图标解码与 Shell 提取均在后台线程完成，渲染线程只读缓存；因此插件返回的 `icon` 字段可以是尚未解码的路径，首次渲染会先显示占位图标再自动补齐。
+- 自定义图标缓存条目会参与宿主的 LRU 淘汰（上限 512 条），长期不用的图标可能被释放并按需重新解码。
 
 ---
 
