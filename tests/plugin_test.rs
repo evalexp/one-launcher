@@ -271,3 +271,145 @@ fn test_search_result_item_badge() {
     let res_custom = SearchResultItem::from_plugin("极速计算器", "calculator", custom_item);
     assert_eq!(res_custom.badge, "公式求值");
 }
+
+#[test]
+fn test_plugin_context_menu_with_closure_and_string_actions() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("one_launcher_rclick_test_{}", std::process::id()));
+    let _ = fs::create_dir_all(&temp_dir);
+
+    // 实现了 on_rclick 的插件：闭包动作、字符串动作与纯 id 三种写法
+    let menu_plugin_dir = temp_dir.join("menu_plugin");
+    fs::create_dir_all(&menu_plugin_dir).unwrap();
+    let menu_code = r#"
+        export const metadata = { name: "菜单插件", prefix: "menu:" };
+        globalThis.clicks = [];
+
+        export function on_query(input) {
+            return [{
+                id: "row-1",
+                title: "条目",
+                subtitle: "右键可展开菜单",
+                icon: "file",
+                badge: "测试",
+                payload: { path: "C:/tmp/demo.txt" }
+            }];
+        }
+
+        export function on_select(item) {}
+
+        export function on_rclick(item) {
+            return [
+                { title: "闭包动作", action: () => { globalThis.clicks.push("closure:" + item.payload.path); } },
+                { title: "字符串动作", action: "string-action" },
+                { id: "plain-id", title: "纯 ID" },
+                { title: "" },              // 缺少标题，应被过滤
+                null,                        // 非法项，应被过滤
+            ];
+        }
+
+        export function on_menu_select(item, actionId) {
+            globalThis.clicks.push("select:" + actionId + ":" + item.payload.path);
+        }
+
+        globalThis.readClicks = () => globalThis.clicks.slice();
+    "#;
+    fs::write(menu_plugin_dir.join("index.js"), menu_code).unwrap();
+
+    // 未实现 on_rclick 的老插件
+    let legacy_plugin_dir = temp_dir.join("legacy_plugin");
+    fs::create_dir_all(&legacy_plugin_dir).unwrap();
+    let legacy_code = r#"
+        export const metadata = { name: "旧版插件", prefix: "legacy:" };
+        export function on_query(input) { return []; }
+        export function on_select(item) {}
+    "#;
+    fs::write(legacy_plugin_dir.join("index.js"), legacy_code).unwrap();
+
+    let mut plugins = HashMap::new();
+    plugins.insert(
+        "menu".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "menu:".to_string(),
+            name: "菜单插件".to_string(),
+            path: Some(menu_plugin_dir),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+    plugins.insert(
+        "legacy".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "legacy:".to_string(),
+            name: "旧版插件".to_string(),
+            path: Some(legacy_plugin_dir),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+
+    let mgr = PluginManager::init(&plugins);
+
+    assert!(
+        mgr.has_context_menu("menu"),
+        "实现了 on_rclick 的插件应支持右键"
+    );
+    assert!(
+        !mgr.has_context_menu("legacy"),
+        "未实现 on_rclick 的插件不得声明右键支持"
+    );
+
+    // 菜单只保留合法项，闭包被替换为可序列化的 id
+    let items = mgr.context_menu("menu", "row-1", r#"{"path":"C:/tmp/demo.txt"}"#);
+    let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+    assert_eq!(titles, vec!["闭包动作", "字符串动作", "纯 ID"]);
+    assert!(items.iter().all(|item| !item.id.is_empty()));
+
+    // 旧插件返回空菜单，UI 因此不显示右键菜单
+    assert!(mgr.context_menu("legacy", "x", "{}").is_empty());
+
+    // 执行闭包动作：应拿到 on_rclick 收到的 item
+    let closure_id = items[0].id.clone();
+    mgr.menu_select(
+        "menu",
+        "row-1",
+        r#"{"path":"C:/tmp/demo.txt"}"#,
+        &closure_id,
+    );
+
+    // 执行字符串动作：应回落到 on_menu_select(item, actionId)
+    mgr.menu_select(
+        "menu",
+        "row-1",
+        r#"{"path":"C:/tmp/demo.txt"}"#,
+        "string-action",
+    );
+
+    let recorded = mgr
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "menu")
+        .expect("菜单插件应已加载")
+        .ctx
+        .with(|ctx| {
+            let read: rquickjs::Function = ctx.globals().get("readClicks").unwrap();
+            let value: rquickjs::Value = read.call(()).unwrap();
+            let array = value.into_array().unwrap();
+            (0..array.len())
+                .filter_map(|index| array.get::<String>(index).ok())
+                .collect::<Vec<String>>()
+        });
+
+    assert_eq!(
+        recorded,
+        vec![
+            "closure: C:/tmp/demo.txt".replace(' ', ""),
+            "select:string-action:C:/tmp/demo.txt".to_string(),
+        ],
+        "闭包动作应直接执行，字符串动作应回落到 on_menu_select"
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

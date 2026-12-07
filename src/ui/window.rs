@@ -2,6 +2,7 @@ use crate::config::ConfigManager;
 use crate::hotkey::{register_global_hotkey, unregister_global_hotkey};
 use crate::indexer::AppIndexManager;
 use crate::plugin::PluginManager;
+use crate::plugin::model::PluginMenuItem;
 use crate::tray::{
     ID_TRAY_EDIT_CONFIG, ID_TRAY_EXIT, ID_TRAY_RELOAD_CONFIG, TrayIcon, WM_TRAYICON,
 };
@@ -13,10 +14,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Entity, FontWeight, KeyDownEvent, Rgba, ScrollStrategy, Subscription,
-    TitlebarOptions, UniformListScrollHandle, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, div, img, linear_color_stop, linear_gradient, point, px, rgb, size,
-    uniform_list,
+    App, Bounds, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Rgba,
+    ScrollStrategy, Subscription, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
+    linear_color_stop, linear_gradient, point, px, rgb, size, uniform_list,
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -55,6 +56,10 @@ const WINDOW_PADDING: f32 = 0.0;
 const HEADER_HEIGHT: f32 = 42.0;
 const ROW_HEIGHT: f32 = 58.0;
 const ICON_LOGICAL_SIZE: f32 = 30.0;
+/// 右键菜单尺寸
+const MENU_WIDTH: f32 = 208.0;
+const MENU_ITEM_HEIGHT: f32 = 30.0;
+const MENU_PADDING: f32 = 5.0;
 const ROW_INNER_HEIGHT: f32 = 52.0;
 const LIST_PADDING: f32 = 6.0;
 const EMPTY_STATE_HEIGHT: f32 = 64.0;
@@ -100,6 +105,19 @@ enum PluginWorkerTask {
     Reload {
         configs: std::collections::HashMap<String, crate::config::PluginConfig>,
     },
+    /// 请求某个结果条目的右键菜单 (on_rclick)
+    ContextMenu {
+        plugin_id: String,
+        item_id: String,
+        payload: String,
+    },
+    /// 执行用户选中的右键菜单动作
+    MenuSelect {
+        plugin_id: String,
+        item_id: String,
+        payload: String,
+        action_id: String,
+    },
 }
 
 /// 插件后台 Worker 返回给 GPUI 主线程的响应
@@ -110,6 +128,12 @@ enum PluginWorkerResponse {
         plugin_id: String,
         plugin_name: String,
         items: Vec<crate::plugin::model::PluginResultItem>,
+    },
+    /// 右键菜单项（空数组表示该插件未提供菜单）
+    Menu {
+        plugin_id: String,
+        item_id: String,
+        items: Vec<PluginMenuItem>,
     },
 }
 
@@ -213,6 +237,26 @@ fn hwnd_of(window: &Window) -> Option<HWND> {
     }
 }
 
+/// 已打开的右键菜单
+struct ContextMenuState {
+    items: Vec<PluginMenuItem>,
+    selected: usize,
+    x: f32,
+    y: f32,
+    plugin_id: String,
+    item_id: String,
+    payload: String,
+}
+
+/// 等待插件返回菜单项期间暂存的目标信息
+struct PendingMenu {
+    x: f32,
+    y: f32,
+    plugin_id: String,
+    item_id: String,
+    payload: String,
+}
+
 /// 启动器主视图
 struct LauncherView {
     config_mgr: ConfigManager,
@@ -227,6 +271,10 @@ struct LauncherView {
     pending_plugin_name: String,
     pending_query: String,
     loading: bool,
+    /// 已打开的右键菜单
+    context_menu: Option<ContextMenuState>,
+    /// 已发出菜单请求、等待插件返回的目标与坐标
+    pending_menu: Option<PendingMenu>,
     last_size: Option<(f32, f32)>,
     /// 缓存的显示器可用高度，避免每帧查询显示器信息
     screen_height: Option<f32>,
@@ -296,6 +344,26 @@ impl LauncherView {
                             let _ =
                                 tx_response.send_blocking(PluginWorkerResponse::Prefixes(prefixes));
                         }
+                        PluginWorkerTask::ContextMenu {
+                            plugin_id,
+                            item_id,
+                            payload,
+                        } => {
+                            let items = manager.context_menu(&plugin_id, &item_id, &payload);
+                            let _ = tx_response.send_blocking(PluginWorkerResponse::Menu {
+                                plugin_id,
+                                item_id,
+                                items,
+                            });
+                        }
+                        PluginWorkerTask::MenuSelect {
+                            plugin_id,
+                            item_id,
+                            payload,
+                            action_id,
+                        } => {
+                            manager.menu_select(&plugin_id, &item_id, &payload, &action_id);
+                        }
                     }
                 }
             })
@@ -326,6 +394,8 @@ impl LauncherView {
             pending_plugin_name: String::new(),
             pending_query: String::new(),
             loading: false,
+            context_menu: None,
+            pending_menu: None,
             last_size: None,
             screen_height: Some(
                 window
@@ -473,6 +543,33 @@ impl LauncherView {
                     cx.notify();
                 }
             }
+            PluginWorkerResponse::Menu {
+                plugin_id,
+                item_id,
+                items,
+            } => {
+                // 只接受与最近一次右键目标匹配的响应，避免快速右击多条时错位
+                let Some(pending) = self.pending_menu.take() else {
+                    return;
+                };
+                if pending.plugin_id != plugin_id || pending.item_id != item_id {
+                    return;
+                }
+                if items.is_empty() {
+                    cx.notify();
+                    return;
+                }
+                self.context_menu = Some(ContextMenuState {
+                    items,
+                    selected: 0,
+                    x: pending.x,
+                    y: pending.y,
+                    plugin_id,
+                    item_id,
+                    payload: pending.payload,
+                });
+                cx.notify();
+            }
         }
     }
 
@@ -501,6 +598,12 @@ impl LauncherView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 菜单打开时独占键盘：上下选择、回车执行、Esc 关闭，其余按键不落到搜索框
+        if self.handle_menu_key(event.keystroke.key.as_str(), cx) {
+            cx.stop_propagation();
+            return;
+        }
+
         match event.keystroke.key.as_str() {
             "escape" => {
                 self.hide(window, cx);
@@ -516,6 +619,89 @@ impl LauncherView {
             }
             _ => {}
         }
+    }
+
+    /// 右键点击结果条目：向插件请求菜单项
+    fn open_context_menu(&mut self, index: usize, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(index).cloned() else {
+            return;
+        };
+        let SearchResultKind::Plugin {
+            plugin_id,
+            item_id,
+            payload,
+        } = &item.kind
+        else {
+            // 应用条目没有插件宿主，不提供右键菜单
+            return;
+        };
+
+        self.selected_index = index;
+        self.context_menu = None;
+        self.pending_menu = Some(PendingMenu {
+            x,
+            y,
+            plugin_id: plugin_id.clone(),
+            item_id: item_id.clone(),
+            payload: payload.clone(),
+        });
+
+        let _ = self.tx_worker.send(PluginWorkerTask::ContextMenu {
+            plugin_id: plugin_id.clone(),
+            item_id: item_id.clone(),
+            payload: payload.clone(),
+        });
+        cx.notify();
+    }
+
+    /// 执行右键菜单中选中的动作
+    fn run_menu_action(&mut self, action_id: String, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        let _ = self.tx_worker.send(PluginWorkerTask::MenuSelect {
+            plugin_id: menu.plugin_id,
+            item_id: menu.item_id,
+            payload: menu.payload,
+            action_id,
+        });
+        cx.notify();
+    }
+
+    /// 键盘操作右键菜单，返回 true 表示事件已被消费
+    fn handle_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.context_menu.as_mut() else {
+            return false;
+        };
+
+        match key {
+            "escape" => {
+                self.context_menu = None;
+            }
+            "up" => {
+                menu.selected = if menu.selected == 0 {
+                    menu.items.len().saturating_sub(1)
+                } else {
+                    menu.selected - 1
+                };
+            }
+            "down" => {
+                if !menu.items.is_empty() {
+                    menu.selected = (menu.selected + 1) % menu.items.len();
+                }
+            }
+            "enter" => {
+                if let Some(item) = menu.items.get(menu.selected) {
+                    let action_id = item.id.clone();
+                    self.run_menu_action(action_id, cx);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+
+        cx.notify();
+        true
     }
 
     fn activate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,6 +746,8 @@ impl LauncherView {
     }
 
     fn hide(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.pending_menu = None;
         post_to_tray(WM_APP_HIDE, 0, 0);
         LAUNCHER_VISIBLE.store(false, Ordering::Relaxed);
         LAUNCHER_WAS_FOREGROUND.store(false, Ordering::Relaxed);
@@ -879,11 +1067,96 @@ impl Render for LauncherView {
             .child(body)
             .child(self.render_footer(total_rows, visible_rows));
 
-        div()
+        let root = div()
             .size_full()
             .p(px(WINDOW_PADDING))
             .capture_key_down(cx.listener(Self::on_key_down))
-            .child(card)
+            .child(card);
+
+        let Some(menu) = self.context_menu.as_ref() else {
+            return root;
+        };
+
+        // 菜单贴着鼠标显示，并夹在窗口内避免溢出
+        let menu_height = menu.items.len() as f32 * MENU_ITEM_HEIGHT + MENU_PADDING * 2.0;
+        let menu_x = menu.x.clamp(8.0, (width - MENU_WIDTH - 8.0).max(8.0));
+        let menu_y = menu.y.clamp(8.0, (height - menu_height - 8.0).max(8.0));
+
+        let entity = cx.entity();
+        let selected = menu.selected;
+        let entries: Vec<gpui_kit::AnyElement> = menu
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let active = index == selected;
+                let action_id = item.id.clone();
+                let entity = entity.clone();
+                div()
+                    .id(("context-menu-item", index))
+                    .h(px(MENU_ITEM_HEIGHT))
+                    .w_full()
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.0))
+                    .text_size(px(12.5))
+                    .text_color(if active {
+                        rgb(COLOR_TEXT_BRIGHT)
+                    } else {
+                        rgb(COLOR_TEXT)
+                    })
+                    .when(active, |this| this.bg(rgb(COLOR_ACCENT).opacity(0.22)))
+                    .when(!active, |this| {
+                        this.hover(|style| style.bg(rgb(COLOR_HOVER)))
+                    })
+                    .cursor_pointer()
+                    .child(item.title.clone())
+                    .on_click(move |_, _window, cx| {
+                        let action_id = action_id.clone();
+                        entity.update(cx, |this, cx| this.run_menu_action(action_id, cx));
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        let (rect_x, rect_y, rect_w, rect_h) = (menu_x, menu_y, MENU_WIDTH, menu_height);
+
+        root.child(
+            div()
+                .absolute()
+                .inset_0()
+                // 点击菜单之外关闭；落在菜单矩形内则放行给菜单项
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                        let x = event.position.x.as_f32();
+                        let y = event.position.y.as_f32();
+                        let inside = x >= rect_x
+                            && x <= rect_x + rect_w
+                            && y >= rect_y
+                            && y <= rect_y + rect_h;
+                        if !inside {
+                            this.context_menu = None;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    v_flex()
+                        .absolute()
+                        .left(px(menu_x))
+                        .top(px(menu_y))
+                        .w(px(MENU_WIDTH))
+                        .p(px(MENU_PADDING))
+                        .gap(px(1.0))
+                        .bg(rgb(COLOR_CARD_TOP))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(rgb(COLOR_BORDER))
+                        .children(entries),
+                ),
+        )
     }
 }
 
@@ -936,11 +1209,22 @@ fn render_result_row(
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(rgb(COLOR_HOVER)))
                 })
-                .on_click(move |_, window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.selected_index = index;
-                        this.activate_selected(window, cx);
-                    });
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, window, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.selected_index = index;
+                            this.activate_selected(window, cx);
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, {
+                    let entity = entity.clone();
+                    move |event, _window, cx| {
+                        let x = event.position.x.as_f32();
+                        let y = event.position.y.as_f32();
+                        entity.update(cx, |this, cx| this.open_context_menu(index, x, y, cx));
+                    }
                 })
                 .child(render_result_icon(item, icon_px))
                 .child(

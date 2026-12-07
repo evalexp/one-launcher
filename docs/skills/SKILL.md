@@ -14,7 +14,7 @@ description: Specification and standard guide for creating, maintaining, and tes
 OneLauncher 是基于 Rust + GPUI-Kit（D3D11）+ QuickJS 打造的原生启动器。Release 构建实测：可执行文件约 18.7 MB（预算 < 40 MB），私有工作集约 22.9 MB（预算 < 50 MB），全局呼出延迟约 15 ms。
 
 - **运行环境**：内嵌 **QuickJS ES2020** 引擎，支持标准 ES 模块（`export` / `import`）。
-- **线程隔离**：所有插件生命周期（`on_setup`、`on_query`、`on_select` 及 FFI 调用）均在**后台专用 Worker 线程**中串行执行，绝不阻塞 UI 渲染与用户输入。
+- **线程隔离**：所有插件生命周期（`on_setup`、`on_query`、`on_select`、`on_rclick`、`on_menu_select` 及 FFI 调用）均在**后台专用 Worker 线程**中串行执行，绝不阻塞 UI 渲染与用户输入。
 - **前缀路由 (Prefix Routing)**：每个插件必须通过 `metadata.prefix` 声明独占触发前缀（如 `clash:`、`sys:`、`pm:`、`=`、`fs:`）。
 - **零膨胀原则**：严禁引入庞大的前端第三方 npm 包。充分利用宿主注入的原生能力（`launcher.fs`、`launcher.http`、`launcher.shell` 等）。
 
@@ -114,7 +114,7 @@ export function on_setup() {
 
 每个插件均运行于宿主为其创建的**独立隔离 QuickJS Context** 中，彻底避免多插件全局作用域与变量污染。
 
-插件环境中全局变量仅提供 `launcher`（共享核心 API 网关）与 `self`（插件自有上下文实例）。生命周期函数中只有 `on_query(input)` 与 `on_select(item)` 接收参数，`on_setup()` 严格无参。
+插件环境中全局变量仅提供 `launcher`（共享核心 API 网关）与 `self`（插件自有上下文实例）。生命周期函数中 `on_setup()` 严格无参；`on_query(input)`、`on_select(item)`、`on_rclick(item)` 接收条目或输入；`on_menu_select(item, actionId)` 接收条目与右键菜单动作标识。
 
 插件通过 `self` 访问专属实例上下文信息与私有配置：
 
@@ -198,6 +198,74 @@ export function on_select(item) {
   }
 }
 ```
+
+---
+
+### 3.5 `export function on_rclick(item)` (可选，右键菜单)
+
+用户在结果条目上**右键**时触发，用于返回该条目的上下文菜单。
+
+> [!IMPORTANT]
+> 这是**可选能力**。未实现 `on_rclick` 的插件完全兼容——宿主不会显示右键菜单，左键与回车行为保持不变。
+
+- **入参**：`item: SearchResultItem` —— 与 `on_select` 完全相同的条目对象。
+- **返回**：菜单项数组，每项包含 `title` 与动作声明。返回空数组或非数组即表示不提供菜单。
+
+菜单项支持三种写法，可混用：
+
+```javascript
+export function on_rclick(item) {
+  const target = item.payload && item.payload.path;
+  if (!target) return [];
+
+  return [
+    // 1) 闭包动作（推荐）：宿主登记闭包并在用户点击时按 id 回调
+    { title: "复制路径", action: () => launcher.clipboard.write_text(target) },
+
+    // 2) 字符串动作：点击后回落到 on_menu_select(item, actionId)
+    { title: "打开所在目录", action: "reveal" },
+
+    // 3) 纯 id：等价于把 id 作为字符串动作回传
+    { id: "plain", title: "用默认程序打开" }
+  ];
+}
+```
+
+菜单项字段：
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `title` | string | 必需。菜单显示文字，为空字符串的项会被丢弃。 |
+| `action` | function \| string | 可选。函数形式由宿主登记为闭包；字符串形式作为动作 id 回传。 |
+| `id` | string | 可选。显式动作标识，优先级高于字符串 `action`。 |
+
+> [!NOTE]
+> 闭包形式的 `action` **不会**被序列化传给宿主：宿主在插件自己的 Context 内把函数登记到注册表，只把生成的 `id` 带到 UI；用户点击时再回到同一线程按 id 执行。因此闭包能安全捕获 `item` 与插件内部状态，也不会因跨线程传递产生性能开销。
+>
+> 每次右键都会重置该注册表，只有最近一次菜单的闭包可被触发，不会随使用时间累积内存。
+
+---
+
+### 3.6 `export function on_menu_select(item, actionId)` (可选)
+
+当用户点击了以**字符串或 id** 形式声明动作的菜单项时触发。若动作用的是闭包形式，则该函数不会被调用。
+
+- **入参**：`item: SearchResultItem`（被右键的条目）、`actionId: string`（菜单项的动作标识）。
+
+```javascript
+export function on_menu_select(item, actionId) {
+  switch (actionId) {
+    case "reveal":
+      launcher.shell.open(item.payload.dir);
+      break;
+    default:
+      console.warn("未知菜单动作: " + actionId);
+  }
+}
+```
+
+> [!TIP]
+> 简单动作优先用闭包写法（`action: () => {...}`），可省去 `on_menu_select` 的分支派发；需要跨条目复用或与 `on_select` 共用逻辑时，用字符串 id + `on_menu_select` 更清晰。
 
 ---
 
@@ -528,10 +596,14 @@ console.error("致命错误记录");
 6. [ ] **全局作用域与生命周期参数规范**：
    - 全局变量严格限制为共享网关 `launcher` 与自有上下文 `self`；
    - `on_setup()` 必须为无参定义；
-   - 仅 `on_query(input)` 与 `on_select(item)` 允许接收参数。
-7. [ ] **长耗时操作原生进度条反馈**：
+   - 仅 `on_query(input)`、`on_select(item)`、`on_rclick(item)` 与 `on_menu_select(item, actionId)` 允许接收参数。
+7. [ ] **右键菜单（可选）规范**：
+   - `on_rclick` 必须返回数组，每项至少包含非空 `title`；无可用动作时返回 `[]`，宿主据此隐藏菜单；
+   - 动作优先使用闭包（`action: () => {}`），需要与 `on_select` 共用分支时改用字符串 `id` 并实现 `on_menu_select`；
+   - 菜单动作应保持轻量，避免在 `on_rclick` 中执行网络或磁盘操作（此时仅生成菜单）。
+8. [ ] **长耗时操作原生进度条反馈**：
    - 涉及网络批量下载、依赖拉取或耗时大于 1 秒的任务，建议调用 `launcher.progress.create(...)` 唤起原生独立线程进度条，保持用户体验平滑，并在任务结束或异常时务必调用 `close()`。
-8. [ ] **系统网络代理透明解耦**：
+9. [ ] **系统网络代理透明解耦**：
    - 插件网络请求直接调用 `launcher.http` 或全局 `fetch`，严禁在插件业务代码中硬编码或手动判断代理规则；宿主在底层根据 `config.toml` 的 `[network]` 配置统一完成透明路由。
 
 ---

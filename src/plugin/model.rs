@@ -19,3 +19,15 @@ pub struct PluginResultItem {
     #[serde(default)]
     pub payload: String,
 }
+
+/// 插件右键菜单项。
+///
+/// 菜单项只携带可序列化的 `id` 与 `title`：闭包形式的回调由插件 Context 内的
+/// JS 注册表持有，选择时按 `id` 回查执行，避免 Rust 侧持久化 JS 函数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginMenuItem {
+    /// 回传给插件的动作标识
+    pub id: String,
+    /// 菜单显示文字
+    pub title: String,
+}

@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Features
+- **插件右键菜单**：新增可选生命周期 `on_rclick(item)`，插件可为结果条目返回上下文菜单；菜单项支持闭包动作（`action: () => {}`）、字符串动作与显式 `id`。闭包由插件 Context 内的注册表持有，宿主只传递可序列化的 `id`，点击时在同一 Worker 线程按 id 执行，避免跨 FFI 持久化 JS 函数。
+- **`on_menu_select(item, actionId)`**：处理以字符串 / id 声明的菜单动作，需与 `on_menu_select` 配合使用。
+- **右键菜单 UI**：右键插件条目弹出浮层菜单，支持 `Up` / `Down` 切换、`Enter` 执行、`Esc` 或点击外部关闭；菜单打开期间独占键盘输入。未实现 `on_rclick` 的旧插件完全兼容，右键不显示菜单。
+- **Everything 插件示例**：新增右键菜单（打开文件/文件夹、复制完整路径、打开所在目录）。
+
 ## [v0.2.2] - 2026-12-07
 
 ### Fixes

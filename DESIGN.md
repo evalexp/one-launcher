@@ -86,6 +86,8 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
    - `on_setup()`: **无参调用**，插件首次加载时执行一次。图标通过 `launcher.cache_icon(...)` 注册。
    - `on_query(input)`: 同步响应，剥离前缀匹配过滤，返回包含 `id`, `title`, `subtitle`, `icon`, `badge`, `payload` 的 `SearchResultItem` 数组。
    - `on_select(item)`: 确认触发动作，执行网络、文件或系统管理。
+   - `on_rclick(item)`（可选）: 右键条目时返回上下文菜单项。闭包形式的动作由插件 Context 内的注册表持有，宿主只携带可序列化的 `id`，点击时回到同一 Worker 线程按 id 执行，避免跨 FFI 持久化 JS 函数。
+   - `on_menu_select(item, actionId)`（可选）: 处理以字符串 / id 声明的菜单动作。
 3. **HTTP 网络请求能力与系统级代理控制**：
    - 基于 `reqwest` 客户端，支持完整 HTTPS、系统根证书信任链、智能重定向与代理穿透，提供 `launcher.http.get/post/request` 以及 `launcher.fetch` 全局别名。
    - 代理统一在系统配置层（`config.toml` -> `[network]`）集中控制（支持 HTTP/HTTPS/SOCKS5），未启用或留空时强制直连。插件发起请求无需关心代理，底层自动完成透明路由。
@@ -126,6 +128,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 - **主题**：深色渐变卡片（`#1B1B21` → `#121216`）、天青到靛蓝的选中高亮、等宽字距与统一文字列对齐。
 - **列表渲染**：`uniform_list` 虚拟滚动，默认只渲染 `general.max_results` 条，超出部分通过滚动查看；行高固定，避免尺寸抖动。
 - **尺寸自适应**：窗口宽度取 `appearance.width`（下限 500），高度由可见行数与屏幕可用高度共同决定，并缓存显示器高度避免每帧查询。
+- **右键上下文菜单**：插件条目支持右键菜单（仅实现 `on_rclick` 的插件）。菜单由 UI 渲染的浮层承载，贴着鼠标位置并夹在窗口内；`Up` / `Down` 切换、`Enter` 执行、`Esc` 或点击菜单外部关闭。菜单打开时独占键盘输入，不会误触搜索框。
 - **图标管线 (`src/ui/icon_extractor.rs`)**：
   - 缓存只保存 `RenderImage`（RGBA 像素），HICON 在 `GetDIBits` 读取像素后立即 `DestroyIcon`，不长期占用 GDI 对象。
   - 渲染线程只读缓存（`try_get_icon`）；未命中时绘制占位图标并投递后台任务（`request_icon`），因此 Shell/GDI 调用不会阻塞帧。
@@ -200,6 +203,10 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 ---
 
 ## 6. 版本更新记录
+
+### Unreleased
+- **插件右键菜单**：新增可选生命周期 `on_rclick(item)`（返回菜单项）与 `on_menu_select(item, actionId)`（处理字符串动作）。闭包动作由插件 Context 内的注册表持有，宿主只传递 `id`，既保留闭包能力又避免跨线程持有可能泄漏的 JS 函数。未实现 `on_rclick` 的旧插件完全兼容，右键不显示菜单。
+- **UI 交互**：右键菜单支持键盘导航（上下/回车/Esc）、点击外部关闭，并在菜单打开期间独占输入。
 
 ### v0.2.1
 - **图标管线重构**：

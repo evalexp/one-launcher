@@ -9,6 +9,7 @@ pub mod host_vm;
 pub mod model;
 
 use crate::config::PluginConfig;
+use crate::plugin::model::PluginMenuItem;
 use dynamic_lib::{LoadedDynamicLibraries, bind_dynamic_libraries};
 pub use model::PluginResultItem;
 use rquickjs::{Context, Function, Module, Object, Runtime};
@@ -85,6 +86,8 @@ pub struct LoadedPlugin {
     pub id: String,
     pub name: String,
     pub prefix: String,
+    /// 插件是否实现了 on_rclick（未实现的插件不显示右键菜单）
+    pub has_rclick: bool,
     pub dir: PathBuf,
     /// 插件专属完全隔离的 QuickJS Context
     pub ctx: Context,
@@ -426,12 +429,70 @@ impl PluginManager {
                     .map_err(|_| format!("插件 [{}] 缺少必需导出的 on_select(item) 函数", id))?;
                 let _ = ctx.globals().set("__on_select", select_fn);
 
+                // on_rclick 为可选能力：仅实现了该方法的插件才会显示右键菜单
+                let has_rclick = if let Ok(rclick_fn) = module.get::<_, Function>("on_rclick") {
+                    let _ = ctx.globals().set("__on_rclick", rclick_fn);
+                    true
+                } else {
+                    false
+                };
+
+                // 菜单回调注册表：闭包形式的 action 保存在插件自己的 Context 内，
+                // Rust 侧只持有可序列化的 id，避免跨 FFI 持久化 JS 函数。
+                let _ = ctx.eval::<(), _>(
+                    r#"
+                    globalThis.__ol_menu_registry = Object.create(null);
+                    globalThis.__ol_menu_collect = function (raw) {
+                      const registry = globalThis.__ol_menu_registry;
+                      for (const key of Object.keys(registry)) delete registry[key];
+                      const out = [];
+                      if (!Array.isArray(raw)) return out;
+                      let seq = 0;
+                      for (const entry of raw) {
+                        if (!entry || typeof entry !== "object") continue;
+                        const title = typeof entry.title === "string" ? entry.title : "";
+                        if (!title) continue;
+                        let id = typeof entry.id === "string" ? entry.id : "";
+                        const action = entry.action;
+                        if (typeof action === "function") {
+                          id = id || ("__ol_action_" + (seq++));
+                          registry[id] = action;
+                        } else if (typeof action === "string" && !id) {
+                          id = action;
+                        }
+                        if (!id) continue;
+                        out.push({ id: String(id), title: title });
+                      }
+                      return out;
+                    };
+                    globalThis.__ol_menu_invoke = function (id) {
+                      const registry = globalThis.__ol_menu_registry;
+                      const fn = registry[id];
+                      if (typeof fn === "function") {
+                        delete registry[id];
+                        return fn();
+                      }
+                      if (typeof globalThis.__ol_menu_on_select === "function") {
+                        return globalThis.__ol_menu_on_select(
+                          globalThis.__ol_menu_item,
+                          id
+                        );
+                      }
+                      return undefined;
+                    };
+                    "#,
+                );
+                if let Ok(menu_select_fn) = module.get::<_, Function>("on_menu_select") {
+                    let _ = ctx.globals().set("__ol_menu_on_select", menu_select_fn);
+                }
+
                 info!("插件 [{}] 加载就绪，前缀 '{}'", id, final_prefix);
 
                 Ok(LoadedPlugin {
                     id: plugin_id,
                     name: final_name,
                     prefix: final_prefix,
+                    has_rclick,
                     dir: plugin_dir.clone(),
                     ctx: plugin_ctx.clone(),
                     merged_config,
@@ -561,14 +622,7 @@ impl PluginManager {
             if let Ok(select_fn) = ctx.globals().get::<_, Function>("__on_select") {
                 let item_obj = Object::new(ctx.clone()).unwrap();
                 let _ = item_obj.set("id", item_id);
-                let payload_val = if let Ok(parsed) = ctx.json_parse(payload) {
-                    parsed
-                } else if let Ok(s) = rquickjs::String::from_str(ctx.clone(), payload) {
-                    rquickjs::Value::from_string(s)
-                } else {
-                    rquickjs::Value::new_null(ctx.clone())
-                };
-                let _ = item_obj.set("payload", payload_val);
+                let _ = item_obj.set("payload", js_value_from_payload(&ctx, payload));
                 if let Err(e) = select_fn.call::<_, ()>((item_obj,)) {
                     warn!("插件 [{}] on_select 执行失败: {}", plugin_id, e);
                 }
@@ -578,6 +632,117 @@ impl PluginManager {
             open_system_path(payload);
         });
     }
+
+    /// 插件是否声明了右键菜单能力
+    pub fn has_context_menu(&self, plugin_id: &str) -> bool {
+        self.plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .map(|p| p.has_rclick)
+            .unwrap_or(false)
+    }
+
+    /// 请求指定结果条目的右键菜单 (on_rclick)
+    ///
+    /// 菜单项中的闭包由插件 Context 内的注册表持有，这里只返回可序列化的 id 与标题。
+    pub fn context_menu(
+        &self,
+        plugin_id: &str,
+        item_id: &str,
+        payload: &str,
+    ) -> Vec<PluginMenuItem> {
+        let plugin = match self.plugins.iter().find(|p| p.id == plugin_id) {
+            Some(plugin) => plugin,
+            None => return Vec::new(),
+        };
+        if !plugin.has_rclick {
+            return Vec::new();
+        }
+
+        let _guard = enter_plugin_context(&plugin.name);
+        plugin.ctx.with(|ctx| {
+            let rclick_fn: Function = match ctx.globals().get("__on_rclick") {
+                Ok(f) => f,
+                Err(_) => return Vec::new(),
+            };
+
+            let item_obj = Object::new(ctx.clone()).unwrap();
+            let _ = item_obj.set("id", item_id);
+            let _ = item_obj.set("payload", js_value_from_payload(&ctx, payload));
+
+            let raw: rquickjs::Value = match rclick_fn.call((item_obj,)) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("插件 [{}] on_rclick 执行失败: {}", plugin_id, e);
+                    return Vec::new();
+                }
+            };
+
+            // 交给插件 Context 内的收集器：抽取闭包到注册表并返回 {id,title} 数组
+            let collect: Function = match ctx.globals().get("__ol_menu_collect") {
+                Ok(f) => f,
+                Err(_) => return Vec::new(),
+            };
+            let normalized: rquickjs::Value = match collect.call((raw,)) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("插件 [{}] 右键菜单解析失败: {}", plugin_id, e);
+                    return Vec::new();
+                }
+            };
+
+            let mut items = Vec::new();
+            if let Some(array) = normalized.into_array() {
+                for index in 0..array.len() {
+                    if let Ok(obj) = array.get::<Object>(index) {
+                        let title: String = obj.get("title").unwrap_or_default();
+                        let id: String = obj.get("id").unwrap_or_default();
+                        if title.is_empty() || id.is_empty() {
+                            continue;
+                        }
+                        items.push(PluginMenuItem { id, title });
+                    }
+                }
+            }
+            items
+        })
+    }
+
+    /// 执行用户在右键菜单中选中的动作
+    pub fn menu_select(&self, plugin_id: &str, item_id: &str, payload: &str, action_id: &str) {
+        let plugin = match self.plugins.iter().find(|p| p.id == plugin_id) {
+            Some(plugin) => plugin,
+            None => return,
+        };
+
+        let _guard = enter_plugin_context(&plugin.name);
+        plugin.ctx.with(|ctx| {
+            // 让 on_menu_select 能拿到被右键的原始条目
+            let item_obj = Object::new(ctx.clone()).unwrap();
+            let _ = item_obj.set("id", item_id);
+            let _ = item_obj.set("payload", js_value_from_payload(&ctx, payload));
+            let _ = ctx.globals().set("__ol_menu_item", item_obj);
+
+            let invoke: Function = match ctx.globals().get("__ol_menu_invoke") {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            if let Err(e) = invoke.call::<_, ()>((action_id,)) {
+                warn!("插件 [{}] 右键菜单动作执行失败: {}", plugin_id, e);
+            }
+        });
+    }
+}
+
+/// 把 payload 字符串解析成 JS 值：优先按 JSON 解析，失败则作为普通字符串
+fn js_value_from_payload<'js>(ctx: &rquickjs::Ctx<'js>, payload: &str) -> rquickjs::Value<'js> {
+    if let Ok(parsed) = ctx.json_parse(payload) {
+        return parsed;
+    }
+    if let Ok(s) = rquickjs::String::from_str(ctx.clone(), payload) {
+        return rquickjs::Value::from_string(s);
+    }
+    rquickjs::Value::new_null(ctx.clone())
 }
 
 /// 打开系统文件或调用默认关联程序

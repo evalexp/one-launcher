@@ -133,3 +133,61 @@ export function on_select(item) {
     launcher.shell.open(item.payload);
   }
 }
+
+/**
+ * 右键菜单：为文件/文件夹提供常用操作
+ *
+ * 菜单项只需声明 id 与 title；也可以直接写 `action: () => {...}`，
+ * 宿主会把闭包登记在插件内并按 id 回调，选择时再执行。
+ * @param {Object} item 被右键的条目对象 { id, payload }
+ */
+export function on_rclick(item) {
+  if (!item || !item.payload || !item.payload.path) {
+    return [];
+  }
+
+  const target = item.payload.path;
+  const isFolder = !!item.payload.is_folder;
+  const menu = [];
+
+  if (isFolder) {
+    menu.push({
+      id: "open",
+      title: "在资源管理器中打开",
+      action: () => launcher.shell.open(target),
+    });
+  } else {
+    menu.push({
+      id: "open",
+      title: "打开文件",
+      action: () => launcher.shell.open(target),
+    });
+    menu.push({
+      id: "open_with",
+      title: "用默认程序选择器打开",
+      action: () => launcher.shell.exec("rundll32.exe", {
+        args: ["shell32.dll,OpenAs_RunDLL", target],
+        show_window: false,
+      }),
+    });
+  }
+
+  menu.push({
+    id: "copy_path",
+    title: "复制完整路径",
+    action: () => launcher.clipboard.write_text(target),
+  });
+
+  menu.push({
+    id: "reveal",
+    title: "打开所在目录",
+    action: () => {
+      const normalized = target.replace(/\\/g, "/");
+      const index = normalized.lastIndexOf("/");
+      const dir = index > 0 ? normalized.slice(0, index) : normalized;
+      launcher.shell.open(dir);
+    },
+  });
+
+  return menu;
+}
