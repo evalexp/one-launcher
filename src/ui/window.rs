@@ -1126,6 +1126,9 @@ impl Render for LauncherView {
             div()
                 .absolute()
                 .inset_0()
+                // 菜单打开时拦住所有鼠标事件：否则点击菜单项时，位于其下方同一坐标的
+                // 结果行会一并收到 click，导致菜单动作与 on_select 同时触发。
+                .occlude()
                 // 点击菜单之外关闭；落在菜单矩形内则放行给菜单项
                 .on_mouse_down(
                     MouseButton::Left,

@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
   - `launcher.cache_icon` 改为按字节内容哈希生成引用 ID，相同图片重复注册只保留一份缓存（此前每次调用都会新建一条 `icon_ref_N` 并重复解码）。
   - 解码后的 RGBA 像素按内容哈希共享同一个 `RenderImage`：多个快捷方式指向同一程序、或插件重复注册同一张图时，即使引用路径不同也只占一份图像内存。内容表仅存弱引用，随缓存淘汰自动失效。
 
+### Fixes
+- **右键菜单点击穿透**：菜单打开时给遮罩层加上鼠标遮挡（`occlude`），点击菜单项或菜单外部都只作用于菜单本身，不再连带触发位于同一坐标的结果行 `on_select`。
+
 ### Features
 - **插件右键菜单**：新增可选生命周期 `on_rclick(item)`，插件可为结果条目返回上下文菜单；菜单项支持闭包动作（`action: () => {}`）、字符串动作与显式 `id`。闭包由插件 Context 内的注册表持有，宿主只传递可序列化的 `id`，点击时在同一 Worker 线程按 id 执行，避免跨 FFI 持久化 JS 函数。
 - **`on_menu_select(item, actionId)`**：处理以字符串 / id 声明的菜单动作，需与 `on_menu_select` 配合使用。
