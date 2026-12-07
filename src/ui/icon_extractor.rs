@@ -59,7 +59,6 @@ struct CacheEntry {
 
 static ICON_CACHE: OnceLock<Mutex<HashMap<IconKey, CacheEntry>>> = OnceLock::new();
 static CACHE_TICK: AtomicU64 = AtomicU64::new(1);
-static ICON_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 struct IconQueue {
     high: VecDeque<IconKey>,
@@ -226,22 +225,37 @@ pub fn extract_icon_sync(ref_id: &str, size: u32) -> Option<Arc<gpui_kit::Render
 }
 
 /// 解析图标字节并写入内部缓存，返回其对应的 ref_id。
+///
+/// ref_id 由字节内容的哈希生成：插件重复注册同一张图（例如误在 `on_query` 中调用
+/// `cache_icon`）只会命中同一份缓存，不会每次新增一条。
 pub fn cache_icon_from_bytes(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
 
+    let ref_id = content_ref_id(bytes);
+    let key = IconKey {
+        ref_id: ref_id.clone(),
+        size: 32,
+    };
+
+    // 已有相同内容直接复用，连解码都省掉
+    if cache().lock().contains_key(&key) {
+        return Some(ref_id);
+    }
+
     let image = unsafe { decode_icon_bytes(bytes) }?;
-    let id_num = ICON_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let ref_id = format!("icon_ref_{id_num}");
-    store(
-        IconKey {
-            ref_id: ref_id.clone(),
-            size: 32,
-        },
-        Some(image),
-    );
+    store(key, Some(image));
     Some(ref_id)
+}
+
+/// 由图标字节内容生成稳定的引用 ID（长度参与计算以降低碰撞概率）
+fn content_ref_id(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("icon_h_{:016x}_{}", hasher.finish(), bytes.len())
 }
 
 fn store(key: IconKey, image: Option<Arc<gpui_kit::RenderImage>>) {
@@ -303,7 +317,7 @@ fn canonical_ref(ref_id: &str) -> &str {
 
 /// 插件缓存图标与内置预设固定 32×32，不参与尺寸分档
 fn bucket_size(ref_id: &str, size: u32) -> u32 {
-    if ref_id.starts_with("icon_ref_") || is_preset(ref_id) {
+    if ref_id.starts_with("icon_h_") || ref_id.starts_with("icon_ref_") || is_preset(ref_id) {
         return 32;
     }
     let size = size.max(16);
@@ -691,6 +705,34 @@ mod tests {
         assert_eq!(bucket_size("icon_ref_7", 64), 32);
         assert_eq!(bucket_size("folder", 64), 32);
         assert_eq!(bucket_size("calculator", 64), 32);
+    }
+
+    #[test]
+    fn identical_icon_bytes_reuse_one_cache_entry() {
+        // 用内置预设 PNG 作为稳定的图标字节
+        let bytes = ICON_PNG_FOLDER;
+        let first = cache_icon_from_bytes(bytes).expect("应能解析内置 PNG");
+        let second = cache_icon_from_bytes(bytes).expect("重复注册应成功");
+
+        assert_eq!(first, second, "相同内容必须复用同一 ref_id");
+
+        let key = IconKey {
+            ref_id: first.clone(),
+            size: 32,
+        };
+        assert!(cache().lock().contains_key(&key), "缓存中应存在该条目");
+    }
+
+    #[test]
+    fn content_ref_id_differs_for_different_bytes() {
+        assert_ne!(
+            content_ref_id(ICON_PNG_FOLDER),
+            content_ref_id(ICON_PNG_FILE)
+        );
+        assert_eq!(
+            content_ref_id(ICON_PNG_FOLDER),
+            content_ref_id(ICON_PNG_FOLDER)
+        );
     }
 
     #[test]
