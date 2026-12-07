@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Performance
+- **应用启动线程模型**：启动请求改投递到单个常驻 Worker 串行执行，不再每次新建并分离一个线程；Worker 线程生命周期内只初始化一次 COM STA，避免重复 `CoInitializeEx`/`CoUninitialize`。移除 `launch` 中每次重复设置的进程级 `SetErrorMode`。
+- 实测：连续启动 200 次后进程内存 / 句柄 / 线程数完全平稳（无泄漏）；UI 路径连续启动 40 次亦稳定。
+
 ### Features
 - **插件右键菜单**：新增可选生命周期 `on_rclick(item)`，插件可为结果条目返回上下文菜单；菜单项支持闭包动作（`action: () => {}`）、字符串动作与显式 `id`。闭包由插件 Context 内的注册表持有，宿主只传递可序列化的 `id`，点击时在同一 Worker 线程按 id 执行，避免跨 FFI 持久化 JS 函数。
 - **`on_menu_select(item, actionId)`**：处理以字符串 / id 声明的菜单动作，需与 `on_menu_select` 配合使用。

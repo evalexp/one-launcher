@@ -144,7 +144,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
   - 启动优先通过 Windows 桌面外壳 Explorer COM 接口（`IShellDispatch2`），由 `explorer.exe` 创建进程，新进程父进程为 `explorer.exe`。
   - 将目标程序所在父目录配置为当前工作目录（CWD）。
   - **前台焦点交接**：在唤起前调用 `AllowSetForegroundWindow(ASFW_ANY)` 并指定 `SW_SHOWNORMAL` 显示状态。
-- **后台启动与崩溃隔离**：应用启动委托独立线程执行，并以 `catch_unwind` 包裹 COM/Shell 调用；UI 在确认后立即隐藏，插件路径保持同步派发。
+- **后台启动与崩溃隔离**：应用启动投递到**单个常驻 Worker 线程**串行执行（`AppIndexManager::launch_async`），该线程在生命周期内只初始化一次 COM STA；`catch_unwind` 包裹 COM/Shell 调用，UI 在确认后立即隐藏，插件路径保持同步派发。早期实现每次启动新建一个分离线程，连续启动时线程与栈会短暂堆积，现已消除。
 - **容错防护与静默兜底**：
   - 主程序全局配置 `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)`。
   - 在 COM 唤起不可用时降级调用 `ShellExecuteExW` 并配置 `SEE_MASK_FLAG_NO_UI` 掩码。

@@ -51,21 +51,58 @@ impl AppIndexManager {
             .collect()
     }
 
-    /// 启动选定的应用程序
+    /// 异步启动应用：投递到常驻 Worker 线程串行执行，立即返回。
+    ///
+    /// 早期实现每次启动都新建一个线程并分离，连续启动时线程数会短暂堆积
+    /// （每个线程保留独立的 2 MB 栈与一次 COM 初始化）。改为单个常驻 Worker 后，
+    /// 线程数恒定，启动顺序也更可预测。
+    pub fn launch_async(item: AppItem) {
+        if launch_worker().send(item.clone()).is_ok() {
+            return;
+        }
+
+        // 极端降级：Worker 意外退出（通道关闭）时退回一次性线程，保证仍能启动
+        tracing::warn!("应用启动队列不可用，降级为一次性线程启动: {}", item.name);
+        let _ = std::thread::Builder::new()
+            .name("OneLauncher-AppLaunch-Fallback".to_string())
+            .spawn(move || run_launch(&item));
+    }
+
+    /// 启动选定的应用程序（自包含 COM 生命周期，供 CLI / 同步调用方使用）
+    ///
     /// 优先通过 Windows 桌面资源管理器 (IShellDispatch2) 跨进程创建；降级使用 ShellExecuteExW。
     pub fn launch(item: &AppItem) -> Result<(), String> {
+        #[cfg(windows)]
+        unsafe {
+            use windows::Win32::System::Com::{
+                COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+            };
+
+            // CoInitializeEx 返回 S_OK/S_FALSE 时引用计数 +1，需要配对 CoUninitialize；
+            // 返回 RPC_E_CHANGED_MODE 时 COM 仍可用，但不得反初始化。
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let result = Self::launch_on_com_thread(item);
+            if initialized {
+                CoUninitialize();
+            }
+            result
+        }
+
+        #[cfg(not(windows))]
+        {
+            Err("非 Windows 平台不支持该操作".to_string())
+        }
+    }
+
+    /// 假定调用线程已完成 COM 初始化：常驻 Worker 复用同一次 STA，
+    /// 避免每次启动都 CoInitializeEx/CoUninitialize（RPC 线程反复创建销毁）。
+    fn launch_on_com_thread(item: &AppItem) -> Result<(), String> {
         info!("启动程序: {} ({:?})", item.name, item.path);
 
         #[cfg(windows)]
         {
             use windows::Win32::Foundation::HWND;
-            use windows::Win32::System::Com::{
-                CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
-            };
-            use windows::Win32::System::Diagnostics::Debug::{
-                SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode,
-            };
+            use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance};
             use windows::Win32::UI::Shell::{
                 IShellDispatch2, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, Shell, ShellExecuteExW,
             };
@@ -74,8 +111,8 @@ impl AppIndexManager {
             };
             use windows::core::{BSTR, HSTRING, PCWSTR, VARIANT};
 
+            // 错误模式由 main 在进程启动时统一设置（进程级状态），此处无需重复设置
             unsafe {
-                let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
 
@@ -86,10 +123,6 @@ impl AppIndexManager {
             // 所有调用均以 Result 包裹，任何 COM 失败都会安全降级到 ShellExecuteExW，
             // 避免异常在 UI 线程上传播。
             unsafe {
-                // CoInitializeEx 返回 S_OK/S_FALSE 时引用计数 +1，需要配对 CoUninitialize；
-                // 返回 RPC_E_CHANGED_MODE (线程已按其它模式初始化) 时 COM 仍可用，但不得反初始化。
-                let com_initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-
                 let launched = (|| -> bool {
                     let Ok(dispatch) =
                         CoCreateInstance::<_, IShellDispatch2>(&Shell, None, CLSCTX_LOCAL_SERVER)
@@ -119,10 +152,6 @@ impl AppIndexManager {
                         )
                         .is_ok()
                 })();
-
-                if com_initialized {
-                    CoUninitialize();
-                }
 
                 if launched {
                     return Ok(());
@@ -166,5 +195,51 @@ impl AppIndexManager {
         {
             Err("非 Windows 平台不支持该操作".to_string())
         }
+    }
+}
+
+/// 常驻的应用启动队列发送端
+fn launch_worker() -> &'static crossbeam_channel::Sender<AppItem> {
+    static LAUNCH_TX: std::sync::OnceLock<crossbeam_channel::Sender<AppItem>> =
+        std::sync::OnceLock::new();
+
+    LAUNCH_TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<AppItem>();
+        let spawned = std::thread::Builder::new()
+            .name("OneLauncher-AppLaunch".to_string())
+            .spawn(move || {
+                // 线程生命周期内只初始化一次 COM：STA 由该线程独占并复用
+                #[cfg(windows)]
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                    );
+                }
+
+                // 串行处理启动请求：COM / Shell 调用不并发，避免同时初始化多个 STA
+                while let Ok(app) = rx.recv() {
+                    run_launch(&app);
+                }
+            });
+
+        if let Err(err) = spawned {
+            tracing::error!("创建应用启动 Worker 线程失败: {}", err);
+        }
+        tx
+    })
+}
+
+/// 执行一次启动并记录结果，panic 不会终止 Worker 线程
+fn run_launch(app: &AppItem) {
+    let name = app.name.clone();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        AppIndexManager::launch_on_com_thread(app)
+    }));
+
+    match outcome {
+        Ok(Ok(())) => tracing::info!("已委托系统启动程序: {}", name),
+        Ok(Err(err)) => tracing::warn!("启动程序失败: {} ({})", name, err),
+        Err(_) => tracing::warn!("启动程序时发生异常，已忽略: {}", name),
     }
 }

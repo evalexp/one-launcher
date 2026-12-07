@@ -712,9 +712,9 @@ impl LauncherView {
         let item = self.results[self.selected_index].clone();
         match &item.kind {
             SearchResultKind::App(app) => {
-                // 应用启动委托后台线程：UI 立即隐藏，且即使 COM / Shell 调用出现 panic
-                // 也不会波及 GPUI 渲染线程。插件保持原有同步派发行为。
-                spawn_app_launch(app.clone());
+                // 应用启动投递到常驻 Worker：UI 立即隐藏，COM / Shell 调用与 panic
+                // 都隔离在后台线程。插件保持原有同步派发行为。
+                AppIndexManager::launch_async(app.clone());
             }
             SearchResultKind::Plugin {
                 plugin_id,
@@ -1314,28 +1314,6 @@ fn badge_colors(item: &SearchResultItem) -> (Rgba, Rgba) {
             rgb(COLOR_PLUGIN_BADGE).opacity(0.13),
             rgb(COLOR_PLUGIN_BADGE),
         ),
-    }
-}
-
-/// 在后台线程启动应用程序，隔离可能的 panic / 阻塞，保证 UI 线程不被牵连。
-fn spawn_app_launch(app: crate::indexer::AppItem) {
-    let name = app.name.clone();
-    let spawned = std::thread::Builder::new()
-        .name("OneLauncher-AppLaunch".to_string())
-        .spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                AppIndexManager::launch(&app)
-            }));
-
-            match outcome {
-                Ok(Ok(())) => info!("已委托系统启动程序: {}", name),
-                Ok(Err(err)) => warn!("启动程序失败: {} ({})", name, err),
-                Err(_) => warn!("启动程序时发生异常，已忽略: {}", name),
-            }
-        });
-
-    if let Err(err) = spawned {
-        warn!("创建程序启动线程失败: {}", err);
     }
 }
 
