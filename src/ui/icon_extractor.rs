@@ -58,6 +58,13 @@ struct CacheEntry {
 }
 
 static ICON_CACHE: OnceLock<Mutex<HashMap<IconKey, CacheEntry>>> = OnceLock::new();
+/// 像素内容哈希 -> 已解码图像（弱引用）。
+///
+/// 多个快捷方式指向同一个程序、或插件对同一张图重复注册时，ref_id 不同但像素
+/// 完全一致；这里让它们复用同一个 `Arc<RenderImage>`，图像数据只保留一份。
+/// 表内只存弱引用，图像仍由 `ICON_CACHE` 条目持有，淘汰后自动失效。
+static CONTENT_CACHE: OnceLock<Mutex<HashMap<u64, std::sync::Weak<gpui_kit::RenderImage>>>> =
+    OnceLock::new();
 static CACHE_TICK: AtomicU64 = AtomicU64::new(1);
 
 struct IconQueue {
@@ -461,10 +468,33 @@ fn pixels_to_render_image(
     height: u32,
     pixels: Vec<u8>,
 ) -> Option<Arc<gpui_kit::RenderImage>> {
-    let buffer = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
-    Some(Arc::new(gpui_kit::RenderImage::new([image::Frame::new(
-        buffer,
-    )])))
+    let hash = content_hash(width, height, &pixels);
+    let cache = CONTENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    {
+        let mut map = cache.lock();
+        if let Some(existing) = map.get(&hash).and_then(std::sync::Weak::upgrade) {
+            return Some(existing);
+        }
+        // 顺手清理已被淘汰的弱引用，避免表无限增长
+        map.retain(|_, weak| weak.strong_count() > 0);
+
+        let buffer = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
+        let image = Arc::new(gpui_kit::RenderImage::new([image::Frame::new(buffer)]));
+        map.insert(hash, Arc::downgrade(&image));
+        Some(image)
+    }
+}
+
+/// 把尺寸与像素一起哈希，不同尺寸的相同图形不会互相串用
+fn content_hash(width: u32, height: u32, pixels: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut hasher);
+    height.hash(&mut hasher);
+    pixels.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn png_to_render_image(bytes: &[u8]) -> Option<Arc<gpui_kit::RenderImage>> {
@@ -721,6 +751,21 @@ mod tests {
             size: 32,
         };
         assert!(cache().lock().contains_key(&key), "缓存中应存在该条目");
+    }
+
+    #[test]
+    fn identical_pixels_share_one_render_image() {
+        // 同一张内置图两次解码，应共享同一个 Arc（不同 ref 也能共享）
+        let first = extract_icon_sync("folder", 32).expect("预设图标应可解码");
+        let second = extract_icon_sync("folder", 32).expect("预设图标应可解码");
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "相同像素必须复用同一个 RenderImage"
+        );
+
+        // 不同图标不应被误合并
+        let other = extract_icon_sync("file", 32).expect("预设图标应可解码");
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
     }
 
     #[test]
