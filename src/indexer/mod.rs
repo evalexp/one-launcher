@@ -42,6 +42,15 @@ impl AppIndexManager {
         self.matcher.match_apps(&apps, query, limit)
     }
 
+    /// 所有已索引应用的图标引用（绝对路径），用于启动后预热图标缓存
+    pub fn icon_refs(&self) -> Vec<String> {
+        self.apps
+            .read()
+            .iter()
+            .map(|app| app.path.to_string_lossy().to_string())
+            .collect()
+    }
+
     /// 启动选定的应用程序
     /// 优先通过 Windows 桌面资源管理器 (IShellDispatch2) 跨进程创建；降级使用 ShellExecuteExW。
     pub fn launch(item: &AppItem) -> Result<(), String> {

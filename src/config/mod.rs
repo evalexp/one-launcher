@@ -81,6 +81,11 @@ impl ConfigManager {
         self.current.read().clone()
     }
 
+    /// 仅读取插件防抖间隔，避免热路径上克隆整个配置
+    pub fn debounce_ms(&self) -> u32 {
+        self.current.read().general.plugin_debounce_ms
+    }
+
     /// 获取配置文件在磁盘上的绝对路径
     pub fn path(&self) -> &Path {
         &self.path

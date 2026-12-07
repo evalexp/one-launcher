@@ -5,7 +5,7 @@ use crate::plugin::PluginManager;
 use crate::tray::{
     ID_TRAY_EDIT_CONFIG, ID_TRAY_EXIT, ID_TRAY_RELOAD_CONFIG, TrayIcon, WM_TRAYICON,
 };
-use crate::ui::icon_extractor::get_render_image_by_ref;
+use crate::ui::icon_extractor::{icon_event_receiver, request_icon, try_get_icon};
 use crate::ui::types::{SearchResultItem, SearchResultKind};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -20,8 +20,8 @@ use gpui_kit::{
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -54,6 +54,7 @@ const WM_APP_HIDE: u32 = WM_USER + 203;
 const WINDOW_PADDING: f32 = 0.0;
 const HEADER_HEIGHT: f32 = 42.0;
 const ROW_HEIGHT: f32 = 58.0;
+const ICON_LOGICAL_SIZE: f32 = 30.0;
 const ROW_INNER_HEIGHT: f32 = 52.0;
 const LIST_PADDING: f32 = 6.0;
 const EMPTY_STATE_HEIGHT: f32 = 64.0;
@@ -219,7 +220,7 @@ struct LauncherView {
     plugin_prefixes: Vec<(String, String, String)>,
     tx_worker: crossbeam_channel::Sender<PluginWorkerTask>,
     input: Entity<InputState>,
-    results: Vec<SearchResultItem>,
+    results: Arc<Vec<SearchResultItem>>,
     selected_index: usize,
     request_id: u64,
     pending_plugin_id: String,
@@ -227,6 +228,8 @@ struct LauncherView {
     pending_query: String,
     loading: bool,
     last_size: Option<(f32, f32)>,
+    /// 缓存的显示器可用高度，避免每帧查询显示器信息
+    screen_height: Option<f32>,
     scroll_handle: UniformListScrollHandle,
     _input_subscription: Subscription,
 }
@@ -316,7 +319,7 @@ impl LauncherView {
             plugin_prefixes,
             tx_worker,
             input,
-            results: Vec::new(),
+            results: Arc::new(Vec::new()),
             selected_index: 0,
             request_id: 0,
             pending_plugin_id: String::new(),
@@ -324,11 +327,25 @@ impl LauncherView {
             pending_query: String::new(),
             loading: false,
             last_size: None,
+            screen_height: Some(
+                window
+                    .display(cx)
+                    .map(|display| display.visible_bounds().size.height.as_f32())
+                    .unwrap_or(1080.0),
+            ),
             scroll_handle: UniformListScrollHandle::default(),
             _input_subscription: input_subscription,
         };
         view.update_search(cx);
+        view.prewarm_icons();
         view
+    }
+
+    /// 启动后在后台预热图标缓存，避免首次输入时逐行提取造成卡顿。
+    fn prewarm_icons(&self) {
+        for path in self.app_indexer.icon_refs() {
+            request_icon(&path, 32, false);
+        }
     }
 
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,14 +357,13 @@ impl LauncherView {
     fn update_search(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
         let query_trimmed_start = query.trim_start();
-        let cfg = self.config_mgr.get();
 
         if query_trimmed_start.is_empty() {
             self.request_id = self.request_id.wrapping_add(1);
             self.pending_plugin_id.clear();
             self.pending_query.clear();
             self.loading = false;
-            self.results.clear();
+            self.results = Arc::new(Vec::new());
             self.selected_index = 0;
             cx.notify();
             return;
@@ -368,11 +384,11 @@ impl LauncherView {
             self.pending_query = pure_query;
             self.request_id = self.request_id.wrapping_add(1);
             let request_id = self.request_id;
-            let delay = Duration::from_millis(cfg.general.plugin_debounce_ms as u64);
+            let delay = Duration::from_millis(self.config_mgr.debounce_ms() as u64);
 
             // 前缀命中后清空旧列表，等待插件返回；防抖通过异步定时器实现。
             self.loading = true;
-            self.results.clear();
+            self.results = Arc::new(Vec::new());
             self.selected_index = 0;
             cx.notify();
 
@@ -403,10 +419,12 @@ impl LauncherView {
             let matched_apps = self
                 .app_indexer
                 .search(query_trimmed_start.trim(), usize::MAX);
-            self.results = matched_apps
-                .into_iter()
-                .map(SearchResultItem::from_app)
-                .collect();
+            self.results = Arc::new(
+                matched_apps
+                    .into_iter()
+                    .map(SearchResultItem::from_app)
+                    .collect(),
+            );
             self.selected_index = 0;
             if !self.results.is_empty() {
                 self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
@@ -440,10 +458,14 @@ impl LauncherView {
                     self.loading = false;
                     // 插件结果数量由插件自身配置控制（例如 Everything 的 max_results），
                     // UI 不再用 general.max_results 截断，只控制默认可见行数。
-                    self.results = items
-                        .into_iter()
-                        .map(|item| SearchResultItem::from_plugin(&plugin_name, &plugin_id, item))
-                        .collect();
+                    self.results = Arc::new(
+                        items
+                            .into_iter()
+                            .map(|item| {
+                                SearchResultItem::from_plugin(&plugin_name, &plugin_id, item)
+                            })
+                            .collect(),
+                    );
                     self.selected_index = 0;
                     if !self.results.is_empty() {
                         self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
@@ -532,7 +554,7 @@ impl LauncherView {
         self.pending_plugin_id.clear();
         self.pending_query.clear();
         self.loading = false;
-        self.results.clear();
+        self.results = Arc::new(Vec::new());
         self.selected_index = 0;
         cx.notify();
     }
@@ -552,7 +574,12 @@ impl LauncherView {
             self.update_search(cx);
         }
 
-        self.last_size = None;
+        self.screen_height = Some(
+            window
+                .display(cx)
+                .map(|display| display.visible_bounds().size.height.as_f32())
+                .unwrap_or(1080.0),
+        );
         self.apply_geometry_now(window, cx);
 
         post_to_tray(WM_APP_SHOW, 0, 0);
@@ -632,10 +659,12 @@ impl LauncherView {
     /// 默认可见行数上限：取配置值，同时受屏幕高度约束。
     fn max_visible_rows(&self, window: &Window, cx: &App) -> usize {
         let cfg = self.config_mgr.get();
-        let display_height = window
-            .display(cx)
-            .map(|display| display.visible_bounds().size.height.as_f32())
-            .unwrap_or(1080.0);
+        let display_height = self.screen_height.unwrap_or_else(|| {
+            window
+                .display(cx)
+                .map(|display| display.visible_bounds().size.height.as_f32())
+                .unwrap_or(1080.0)
+        });
         let max_rows = (((display_height * 0.78)
             - HEADER_HEIGHT
             - DIVIDER_HEIGHT
@@ -671,7 +700,9 @@ impl LauncherView {
 
     fn apply_geometry_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (width, height) = self.desired_size(window, cx);
-        self.apply_geometry(window, width, height);
+        if self.last_size != Some((width, height)) {
+            self.apply_geometry(window, width, height);
+        }
     }
 
     fn apply_geometry(&mut self, window: &mut Window, width: f32, height: f32) {
@@ -780,6 +811,8 @@ impl Render for LauncherView {
         let selected_index = self.selected_index;
         let results = self.results.clone();
         let entity = cx.entity();
+        // 图标按逻辑 30px 换算到物理像素，保证高 DPI 下取到足够大的源图
+        let icon_px = (ICON_LOGICAL_SIZE * window.scale_factor()).ceil() as u32;
         let scroll_handle = self.scroll_handle.clone();
         let query = self.input.read(cx).value().to_string();
 
@@ -805,6 +838,7 @@ impl Render for LauncherView {
                                 index,
                                 index == selected_index,
                                 entity.clone(),
+                                icon_px,
                             )
                         })
                         .collect::<Vec<_>>()
@@ -858,6 +892,7 @@ fn render_result_row(
     index: usize,
     selected: bool,
     entity: Entity<LauncherView>,
+    icon_px: u32,
 ) -> gpui_kit::AnyElement {
     let (badge_bg, badge_fg) = badge_colors(item);
     let title_color = if selected {
@@ -907,7 +942,7 @@ fn render_result_row(
                         this.activate_selected(window, cx);
                     });
                 })
-                .child(render_result_icon(item))
+                .child(render_result_icon(item, icon_px))
                 .child(
                     v_flex()
                         .flex_1()
@@ -949,19 +984,21 @@ fn render_result_row(
         .into_any_element()
 }
 
-fn render_result_icon(item: &SearchResultItem) -> gpui_kit::AnyElement {
+fn render_result_icon(item: &SearchResultItem, icon_px: u32) -> gpui_kit::AnyElement {
     let icon_slot = div()
         .flex_shrink_0()
-        .size(px(30.0))
+        .size(px(ICON_LOGICAL_SIZE))
         .flex()
         .items_center()
         .justify_center();
 
-    if let Some(image) = get_render_image_by_ref(&item.icon_path) {
+    // 渲染线程只查缓存；未命中时画占位并交给后台提取，绝不在帧内做 Shell/GDI 调用
+    if let Some(image) = try_get_icon(&item.icon_path, icon_px) {
         return icon_slot
-            .child(img(image).size(px(30.0)))
+            .child(img(image).size(px(ICON_LOGICAL_SIZE)))
             .into_any_element();
     }
+    request_icon(&item.icon_path, icon_px, true);
 
     let (foreground, icon) = match &item.kind {
         SearchResultKind::App(_) => (rgb(COLOR_APP_BADGE), IconName::LayoutDashboard),
@@ -1418,6 +1455,19 @@ pub fn run_launcher(config_mgr: ConfigManager, app_indexer: AppIndexManager) -> 
                     let _ = response_handle.update(cx, |_, window, cx| {
                         response_view
                             .update(cx, |this, cx| this.on_worker_response(response, window, cx));
+                    });
+                }
+            })
+            .detach();
+
+            // 图标后台提取完成后重绘，渲染线程始终只读缓存
+            let icon_handle = window_handle;
+            let icon_view = view.clone();
+            let icon_rx = icon_event_receiver();
+            cx.spawn(async move |cx| {
+                while icon_rx.recv().await.is_ok() {
+                    let _ = icon_handle.update(cx, |_, _window, cx| {
+                        icon_view.update(cx, |_, cx| cx.notify());
                     });
                 }
             })

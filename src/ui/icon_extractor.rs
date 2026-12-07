@@ -1,10 +1,24 @@
-use parking_lot::Mutex;
-use std::collections::HashMap;
+//! 图标提取与缓存。
+//!
+//! 设计要点：
+//!
+//! - 缓存里只保留 `RenderImage`（RGBA 像素），HICON 在提取完成后立即销毁，不再常驻
+//!   GDI 对象；渲染走 D3D11 纹理，不需要 GDI。
+//! - 渲染线程只做纯内存读取（[`try_get_icon`]），未命中时画占位并投递后台任务
+//!   （[`request_icon`]），因此 Shell / GDI 调用不会阻塞帧。
+//! - 后台单线程消费队列：用户可见的高优先级任务插队，启动预热任务排在队尾。
+//! - 缓存按「引用 + 目标像素尺寸档」分桶，并按 LRU 限制条目数，避免自定义扫描
+//!   目录过大时无界增长。
+
+use parking_lot::{Condvar, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, DIB_RGB_COLORS, DeleteObject,
-    GetDC, GetDIBits, GetObjectW, ReleaseDC,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, HBITMAP, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -13,8 +27,8 @@ use windows::Win32::UI::Shell::{
     SHGFI_LARGEICON, SHGetFileInfoW, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, CreateIconIndirect, GetIconInfo, HICON, ICONINFO, IDI_SHIELD,
-    LR_DEFAULTCOLOR, LoadIconW,
+    CreateIconFromResourceEx, DestroyIcon, GetIconInfo, GetSystemMetrics, HICON, ICONINFO,
+    IDI_SHIELD, LR_DEFAULTCOLOR, LoadIconW, SM_CXICON,
 };
 use windows::core::{HSTRING, Interface, PCWSTR};
 
@@ -25,299 +39,501 @@ const ICON_PNG_SUCCESS: &[u8] = include_bytes!("../../assets/icons/success.png")
 const ICON_PNG_WARN: &[u8] = include_bytes!("../../assets/icons/warn.png");
 const ICON_PNG_INFO: &[u8] = include_bytes!("../../assets/icons/info.png");
 
-static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<isize>>>> = OnceLock::new();
-static RENDER_IMAGE_CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<gpui_kit::RenderImage>>>>> =
-    OnceLock::new();
-static FOLDER_ICON: OnceLock<Option<isize>> = OnceLock::new();
-static FILE_ICON: OnceLock<Option<isize>> = OnceLock::new();
-static ERROR_ICON: OnceLock<Option<isize>> = OnceLock::new();
-static SUCCESS_ICON: OnceLock<Option<isize>> = OnceLock::new();
-static WARN_ICON: OnceLock<Option<isize>> = OnceLock::new();
-static INFO_ICON: OnceLock<Option<isize>> = OnceLock::new();
-static ICON_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// 可用尺寸档位，按目标物理像素就近向上取整
+const SIZE_BUCKETS: [u32; 4] = [32, 40, 48, 64];
 
-fn get_cache() -> &'static Mutex<HashMap<String, Option<isize>>> {
+/// 缓存条目上限，防止自定义扫描目录过大时无界增长
+const MAX_CACHE_ENTRIES: usize = 512;
+
+/// 图标缓存的键：引用字符串 + 目标像素尺寸档
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct IconKey {
+    ref_id: String,
+    size: u32,
+}
+
+struct CacheEntry {
+    image: Option<Arc<gpui_kit::RenderImage>>,
+    last_used: u64,
+}
+
+static ICON_CACHE: OnceLock<Mutex<HashMap<IconKey, CacheEntry>>> = OnceLock::new();
+static CACHE_TICK: AtomicU64 = AtomicU64::new(1);
+static ICON_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct IconQueue {
+    high: VecDeque<IconKey>,
+    low: VecDeque<IconKey>,
+    queued: HashSet<IconKey>,
+}
+
+static ICON_QUEUE: OnceLock<(Mutex<IconQueue>, Condvar)> = OnceLock::new();
+static ICON_EVENTS: OnceLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+    OnceLock::new();
+
+fn cache() -> &'static Mutex<HashMap<IconKey, CacheEntry>> {
     ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 根据图标引用 ID 获取 HICON（支持内置预设图标、自定义缓存 ref_id 以及本地物理路径）
-pub fn get_icon_by_ref(ref_id: &str) -> Option<HICON> {
+fn queue() -> &'static (Mutex<IconQueue>, Condvar) {
+    ICON_QUEUE.get_or_init(|| {
+        (
+            Mutex::new(IconQueue {
+                high: VecDeque::new(),
+                low: VecDeque::new(),
+                queued: HashSet::new(),
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn icon_events() -> &'static (async_channel::Sender<()>, async_channel::Receiver<()>) {
+    ICON_EVENTS.get_or_init(async_channel::unbounded)
+}
+
+/// 订阅「图标已就绪」事件，UI 侧收到后重绘即可。
+pub fn icon_event_receiver() -> async_channel::Receiver<()> {
+    ensure_worker();
+    icon_events().1.clone()
+}
+
+/// 把内置预设图标（PNG）同步解码进缓存，避免首批结果出现占位闪烁。
+fn ensure_worker() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        for name in ["folder", "file", "error", "success", "warn", "info"] {
+            if let Some(png) = preset_png(name) {
+                let key = IconKey {
+                    ref_id: name.to_string(),
+                    size: 32,
+                };
+                store(key, png_to_render_image(png));
+            }
+        }
+
+        let _ = std::thread::Builder::new()
+            .name("OneLauncher-IconWorker".to_string())
+            .spawn(|| {
+                // Shell 图像工厂（IShellItemImageFactory）依赖 COM，线程内初始化一次
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                }
+                loop {
+                    let key = next_task();
+                    let started = std::time::Instant::now();
+                    let image = extract_icon(&key.ref_id, key.size);
+                    tracing::debug!(
+                        "图标提取: {} @{}px 耗时 {:?}",
+                        key.ref_id,
+                        key.size,
+                        started.elapsed()
+                    );
+                    store(key, image);
+                    // 队列里已有待处理事件时 try_send 失败即可，无需重复通知
+                    let _ = icon_events().0.try_send(());
+                }
+            });
+    });
+}
+
+fn next_task() -> IconKey {
+    let (lock, cvar) = queue();
+    let mut guard = lock.lock();
+    loop {
+        let key = guard.high.pop_front().or_else(|| guard.low.pop_front());
+        if let Some(key) = key {
+            guard.queued.remove(&key);
+            return key;
+        }
+        cvar.wait(&mut guard);
+    }
+}
+
+/// 只读缓存：渲染线程可安全调用，绝不做 IO。
+pub fn try_get_icon(ref_id: &str, size: u32) -> Option<Arc<gpui_kit::RenderImage>> {
     if ref_id.is_empty() {
         return None;
     }
 
-    // 1. 检查内置预设图标 (零开销 / 极速直读)
-    match ref_id.to_lowercase().as_str() {
-        "folder" | "dir" | "directory" => return get_folder_icon(),
-        "file" | "doc" | "document" => return get_file_icon(),
-        "error" | "fail" | "failed" => return get_error_icon(),
-        "success" | "ok" | "done" => return get_success_icon(),
-        "warn" | "warning" | "alert" => return get_warn_icon(),
-        "info" | "hint" | "tip" => return get_info_icon(),
-        "calc" | "calculator" => {
-            return get_icon_for_path(r"C:\Windows\System32\calc.exe").or_else(get_file_icon);
-        }
-        "terminal" | "cmd" | "console" => {
-            return get_icon_for_path(r"C:\Windows\System32\cmd.exe").or_else(get_file_icon);
-        }
-        "settings" | "config" => {
-            return get_icon_for_path(r"C:\Windows\System32\control.exe").or_else(get_file_icon);
-        }
-        "notepad" | "text" | "edit" => {
-            return get_icon_for_path(r"C:\Windows\System32\notepad.exe").or_else(get_file_icon);
-        }
-        "shield" => unsafe {
-            return LoadIconW(None, IDI_SHIELD).ok();
-        },
-        _ => {}
-    }
+    let key = IconKey {
+        ref_id: canonical_ref(ref_id).to_string(),
+        size: bucket_size(ref_id, size),
+    };
 
-    // 2. 检查由插件动态调用 cache_icon 缓存的自定义图标引用
-    let cache = get_cache();
-    {
-        let lock = cache.lock();
-        if let Some(val) = lock.get(ref_id) {
-            return val.map(|h| HICON(h as *mut _));
+    let mut map = cache().lock();
+    match map.get_mut(&key) {
+        Some(entry) => {
+            entry.last_used = CACHE_TICK.fetch_add(1, Ordering::Relaxed);
+            entry.image.clone()
         }
+        None => None,
     }
-
-    // 3. 兜底尝试作为本地文件路径/UWP 路径直接抽取
-    get_icon_for_path(ref_id)
 }
 
-/// 解析图标字节并写入内部图标缓存，返回其对应的 ref_id
+/// 请求图标：缓存已有记录时直接返回；否则投递后台任务（同一引用只入队一次）。
+///
+/// `priority` 为 true 时插到队首，用于当前可见结果；启动预热传 false。
+pub fn request_icon(ref_id: &str, size: u32, priority: bool) {
+    if ref_id.is_empty() {
+        return;
+    }
+    ensure_worker();
+
+    let key = IconKey {
+        ref_id: canonical_ref(ref_id).to_string(),
+        size: bucket_size(ref_id, size),
+    };
+
+    // 已有缓存（含提取失败的空值）则不再重复提取
+    if cache().lock().contains_key(&key) {
+        return;
+    }
+
+    let (lock, cvar) = queue();
+    let mut guard = lock.lock();
+
+    if priority {
+        // 已在预热队列中时提前到高优先级，避免用户可见结果排在 100+ 个预热任务之后
+        if guard.queued.contains(&key) {
+            if let Some(position) = guard.low.iter().position(|queued| queued == &key) {
+                guard.low.remove(position);
+                guard.high.push_back(key);
+                cvar.notify_one();
+            }
+            return;
+        }
+        guard.queued.insert(key.clone());
+        guard.high.push_back(key);
+    } else {
+        if !guard.queued.insert(key.clone()) {
+            return;
+        }
+        guard.low.push_back(key);
+    }
+    cvar.notify_one();
+}
+
+/// 同步提取图标，供测试与需要立即拿到结果的场景使用。
+pub fn extract_icon_sync(ref_id: &str, size: u32) -> Option<Arc<gpui_kit::RenderImage>> {
+    if ref_id.is_empty() {
+        return None;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    extract_icon(canonical_ref(ref_id), bucket_size(ref_id, size))
+}
+
+/// 解析图标字节并写入内部缓存，返回其对应的 ref_id。
 pub fn cache_icon_from_bytes(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
 
-    let hicon_opt = unsafe {
-        // 1. 如果为完整的 .ico 格式容器 (以 0x00, 0x00, 0x01, 0x00 开头)
-        if bytes.len() >= 22 && bytes[0..4] == [0, 0, 1, 0] {
-            let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
-            let mut best_offset = 0;
-            let mut best_size = 0;
+    let image = unsafe { decode_icon_bytes(bytes) }?;
+    let id_num = ICON_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let ref_id = format!("icon_ref_{id_num}");
+    store(
+        IconKey {
+            ref_id: ref_id.clone(),
+            size: 32,
+        },
+        Some(image),
+    );
+    Some(ref_id)
+}
 
-            for i in 0..count {
-                let entry_offset = 6 + i * 16;
-                if entry_offset + 16 <= bytes.len() {
-                    let w = bytes[entry_offset];
-                    let bytes_in_res = u32::from_le_bytes([
-                        bytes[entry_offset + 8],
-                        bytes[entry_offset + 9],
-                        bytes[entry_offset + 10],
-                        bytes[entry_offset + 11],
-                    ]) as usize;
-                    let image_offset = u32::from_le_bytes([
-                        bytes[entry_offset + 12],
-                        bytes[entry_offset + 13],
-                        bytes[entry_offset + 14],
-                        bytes[entry_offset + 15],
-                    ]) as usize;
-
-                    if image_offset + bytes_in_res <= bytes.len() {
-                        best_offset = image_offset;
-                        best_size = bytes_in_res;
-                        if w == 32 {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if best_size > 0 {
-                let res_slice = &bytes[best_offset..best_offset + best_size];
-                CreateIconFromResourceEx(res_slice, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR).ok()
-            } else {
-                None
-            }
-        } else {
-            // 2. 尝试作为原生图标资源数据 (如 PNG 数据块或 DIB) 直接解析
-            CreateIconFromResourceEx(bytes, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR).ok()
-        }
+fn store(key: IconKey, image: Option<Arc<gpui_kit::RenderImage>>) {
+    let mut map = cache().lock();
+    let entry = CacheEntry {
+        image,
+        last_used: CACHE_TICK.fetch_add(1, Ordering::Relaxed),
     };
+    map.insert(key, entry);
 
-    if let Some(hicon) = hicon_opt {
-        let id_num = ICON_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let ref_id = format!("icon_ref_{}", id_num);
-        let cache = get_cache();
-        let mut lock = cache.lock();
-        lock.insert(ref_id.clone(), Some(hicon.0 as isize));
-        Some(ref_id)
-    } else {
-        None
+    if map.len() > MAX_CACHE_ENTRIES {
+        evict(&mut map);
     }
 }
 
-/// 获取全局常驻的通用文件夹图标 (现代质感矢量黄金文件夹)
-pub fn get_folder_icon() -> Option<HICON> {
-    let icon_ptr = FOLDER_ICON.get_or_init(|| unsafe {
-        CreateIconFromResourceEx(ICON_PNG_FOLDER, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
-            .ok()
-            .map(|h| h.0 as isize)
-    });
-    icon_ptr.map(|h| HICON(h as *mut _))
+/// 按最近使用时间淘汰，一次清到上限的 75%，避免频繁淘汰。
+fn evict(map: &mut HashMap<IconKey, CacheEntry>) {
+    let target = MAX_CACHE_ENTRIES * 3 / 4;
+    if map.len() <= target {
+        return;
+    }
+
+    let mut entries: Vec<(u64, IconKey)> = map
+        .iter()
+        .map(|(key, entry)| (entry.last_used, key.clone()))
+        .collect();
+    entries.sort_by_key(|(tick, _)| *tick);
+
+    for (_, key) in entries.into_iter().take(map.len() - target) {
+        map.remove(&key);
+    }
 }
 
-/// 获取全局常驻的通用普通文件图标 (现代折角文档质感图标)
-pub fn get_file_icon() -> Option<HICON> {
-    let icon_ptr = FILE_ICON.get_or_init(|| unsafe {
-        CreateIconFromResourceEx(ICON_PNG_FILE, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
-            .ok()
-            .map(|h| h.0 as isize)
-    });
-    icon_ptr.map(|h| HICON(h as *mut _))
+/// 把预设别名归一到规范名，保证缓存命中
+fn canonical_ref(ref_id: &str) -> &str {
+    if ref_id.eq_ignore_ascii_case("dir") || ref_id.eq_ignore_ascii_case("directory") {
+        return "folder";
+    }
+    if ref_id.eq_ignore_ascii_case("doc") || ref_id.eq_ignore_ascii_case("document") {
+        return "file";
+    }
+    if ref_id.eq_ignore_ascii_case("fail") || ref_id.eq_ignore_ascii_case("failed") {
+        return "error";
+    }
+    if ref_id.eq_ignore_ascii_case("ok") || ref_id.eq_ignore_ascii_case("done") {
+        return "success";
+    }
+    if ref_id.eq_ignore_ascii_case("warning") || ref_id.eq_ignore_ascii_case("alert") {
+        return "warn";
+    }
+    if ref_id.eq_ignore_ascii_case("hint") || ref_id.eq_ignore_ascii_case("tip") {
+        return "info";
+    }
+    if ref_id.eq_ignore_ascii_case("gear") {
+        return "settings";
+    }
+    ref_id
 }
 
-/// 获取内置错误警告红标图标 (32x32 红色圆形白色叉号)
-pub fn get_error_icon() -> Option<HICON> {
-    let icon_ptr = ERROR_ICON.get_or_init(|| unsafe {
-        CreateIconFromResourceEx(ICON_PNG_ERROR, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
-            .ok()
-            .map(|h| h.0 as isize)
-    });
-    icon_ptr.map(|h| HICON(h as *mut _))
+/// 插件缓存图标与内置预设固定 32×32，不参与尺寸分档
+fn bucket_size(ref_id: &str, size: u32) -> u32 {
+    if ref_id.starts_with("icon_ref_") || is_preset(ref_id) {
+        return 32;
+    }
+    let size = size.max(16);
+    SIZE_BUCKETS
+        .iter()
+        .copied()
+        .find(|&bucket| bucket >= size)
+        .unwrap_or(SIZE_BUCKETS[SIZE_BUCKETS.len() - 1])
 }
 
-/// 获取内置成功完成绿标图标 (32x32 翡翠绿色圆形白色对勾)
-pub fn get_success_icon() -> Option<HICON> {
-    let icon_ptr = SUCCESS_ICON.get_or_init(|| unsafe {
-        CreateIconFromResourceEx(ICON_PNG_SUCCESS, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
-            .ok()
-            .map(|h| h.0 as isize)
-    });
-    icon_ptr.map(|h| HICON(h as *mut _))
+fn is_preset(ref_id: &str) -> bool {
+    matches!(
+        canonical_ref(ref_id).to_lowercase().as_str(),
+        "folder"
+            | "file"
+            | "error"
+            | "success"
+            | "warn"
+            | "info"
+            | "shield"
+            | "calc"
+            | "calculator"
+            | "terminal"
+            | "cmd"
+            | "console"
+            | "settings"
+            | "notepad"
+            | "text"
+            | "edit"
+    )
 }
 
-/// 获取内置警告提示黄标图标 (32x32 琥珀色感叹号)
-pub fn get_warn_icon() -> Option<HICON> {
-    let icon_ptr = WARN_ICON.get_or_init(|| unsafe {
-        CreateIconFromResourceEx(ICON_PNG_WARN, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
-            .ok()
-            .map(|h| h.0 as isize)
-    });
-    icon_ptr.map(|h| HICON(h as *mut _))
+fn preset_png(ref_id: &str) -> Option<&'static [u8]> {
+    match canonical_ref(ref_id).to_lowercase().as_str() {
+        "folder" => Some(ICON_PNG_FOLDER),
+        "file" => Some(ICON_PNG_FILE),
+        "error" => Some(ICON_PNG_ERROR),
+        "success" => Some(ICON_PNG_SUCCESS),
+        "warn" => Some(ICON_PNG_WARN),
+        "info" => Some(ICON_PNG_INFO),
+        _ => None,
+    }
 }
 
-/// 获取内置信息蓝标图标 (32x32 蓝色信息标志)
-pub fn get_info_icon() -> Option<HICON> {
-    let icon_ptr = INFO_ICON.get_or_init(|| unsafe {
-        CreateIconFromResourceEx(ICON_PNG_INFO, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
-            .ok()
-            .map(|h| h.0 as isize)
-    });
-    icon_ptr.map(|h| HICON(h as *mut _))
+/// 预设名对应的系统可执行文件，用于借系统图标
+fn preset_system_path(ref_id: &str) -> Option<&'static str> {
+    match canonical_ref(ref_id).to_lowercase().as_str() {
+        "calc" | "calculator" => Some(r"C:\Windows\System32\calc.exe"),
+        "terminal" | "cmd" | "console" => Some(r"C:\Windows\System32\cmd.exe"),
+        "settings" => Some(r"C:\Windows\System32\control.exe"),
+        "notepad" | "text" | "edit" => Some(r"C:\Windows\System32\notepad.exe"),
+        _ => None,
+    }
 }
 
-/// 获取指定路径或 UWP 应用名称的 32x32 原生 Windows HICON 图标（支持 .exe, .lnk, 目录及 UWP 应用）
-pub fn get_icon_for_path(path: &str) -> Option<HICON> {
-    if path.is_empty() {
+fn extract_icon(ref_id: &str, size: u32) -> Option<Arc<gpui_kit::RenderImage>> {
+    if let Some(png) = preset_png(ref_id) {
+        return png_to_render_image(png);
+    }
+
+    if ref_id.eq_ignore_ascii_case("shield") {
+        // 系统共享图标，不能 DestroyIcon
+        return unsafe {
+            let hicon = LoadIconW(None, IDI_SHIELD).ok()?;
+            hicon_to_bgra(hicon).and_then(|(w, h, px)| pixels_to_render_image(w, h, px))
+        };
+    }
+
+    let target = preset_system_path(ref_id).unwrap_or(ref_id);
+    if target.is_empty() {
         return None;
     }
 
-    let cache = get_cache();
-    {
-        let lock = cache.lock();
-        if let Some(val) = lock.get(path) {
-            return val.map(|h| HICON(h as *mut _));
-        }
-    }
-
-    let extracted = if path.starts_with("shell:") {
-        extract_uwp_hicon(path)
-    } else {
-        extract_hicon(path).or_else(|| extract_uwp_hicon(path))
-    };
-
-    let mut lock = cache.lock();
-    lock.insert(path.to_string(), extracted.map(|h| h.0 as isize));
-    extracted
+    unsafe { extract_pixels(target, size) }
+        .and_then(|(width, height, pixels)| pixels_to_render_image(width, height, pixels))
 }
 
-/// 针对标准文件系统路径 (.exe, .lnk, 目录等) 通过 SHGetFileInfoW 极速抽取
-fn extract_hicon(path: &str) -> Option<HICON> {
-    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut sfi = SHFILEINFOW::default();
-
+/// 优先走快速路径；只有需要比系统大图标更大的尺寸，或目标是 UWP 虚拟路径时，
+/// 才使用 Shell 图像工厂按尺寸渲染。
+unsafe fn extract_pixels(path: &str, size: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        let res = SHGetFileInfoW(
+        let system_size = GetSystemMetrics(SM_CXICON).max(16) as u32;
+        let prefer_factory = path.starts_with("shell:") || size > system_size;
+
+        if prefer_factory {
+            extract_via_image_factory(path, size).or_else(|| extract_via_shell_info(path))
+        } else {
+            extract_via_shell_info(path).or_else(|| extract_via_image_factory(path, size))
+        }
+    }
+}
+
+/// SHGetFileInfoW 快速路径：返回系统大图标尺寸的位图
+unsafe fn extract_via_shell_info(path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut info = SHFILEINFOW::default();
+
+        let result = SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
             FILE_FLAGS_AND_ATTRIBUTES(0),
-            Some(&mut sfi),
+            Some(&mut info),
             std::mem::size_of::<SHFILEINFOW>() as u32,
             SHGFI_ICON | SHGFI_LARGEICON,
         );
 
-        if res != 0 && !sfi.hIcon.is_invalid() {
-            Some(sfi.hIcon)
-        } else {
-            None
+        if result == 0 || info.hIcon.is_invalid() {
+            return None;
         }
+
+        let pixels = hicon_to_bgra(info.hIcon);
+        let _ = DestroyIcon(info.hIcon);
+        pixels
     }
 }
 
-/// 针对 UWP 应用 (shell:AppsFolder\<AUMID>) 通过 Shell 图像工厂提取 32x32 原生图标
-fn extract_uwp_hicon(path: &str) -> Option<HICON> {
+/// IShellItemImageFactory：可按任意尺寸取图，UWP 应用只能走这条路径
+unsafe fn extract_via_image_factory(path: &str, size: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let hpath = HSTRING::from(path);
         let item: IShellItem = SHCreateItemFromParsingName(&hpath, None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
-        let hbitmap = factory
-            .GetImage(SIZE { cx: 32, cy: 32 }, SIIGBF_RESIZETOFIT)
+        let bitmap = factory
+            .GetImage(
+                SIZE {
+                    cx: size as i32,
+                    cy: size as i32,
+                },
+                SIIGBF_RESIZETOFIT,
+            )
             .ok()?;
 
-        let mask = CreateBitmap(32, 32, 1, 1, None);
-        let icon_info = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask,
-            hbmColor: hbitmap,
-        };
-
-        let hicon = CreateIconIndirect(&icon_info).ok();
-        let _ = DeleteObject(mask);
-        let _ = DeleteObject(hbitmap);
-        hicon
+        let pixels = hbitmap_to_bgra(bitmap, None);
+        let _ = DeleteObject(bitmap);
+        pixels
     }
 }
 
-/// 将图标引用 (路径 / 内置名称 / 插件缓存 ref) 转换为 GPUI 可直接渲染的位图。
-///
-/// 结果按引用字符串缓存，避免每帧重复走 Shell / GDI 抽取。
-pub fn get_render_image_by_ref(ref_id: &str) -> Option<Arc<gpui_kit::RenderImage>> {
-    if ref_id.is_empty() {
-        return None;
-    }
-
-    let cache = RENDER_IMAGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(cached) = cache.lock().get(ref_id) {
-        return cached.clone();
-    }
-
-    let image = get_icon_by_ref(ref_id).and_then(hicon_to_render_image);
-    cache.lock().insert(ref_id.to_string(), image.clone());
-    image
-}
-
-/// 将 HICON 解码为 BGRA 像素并包装为 GPUI RenderImage。
-fn hicon_to_render_image(hicon: HICON) -> Option<Arc<gpui_kit::RenderImage>> {
-    let (width, height, pixels) = unsafe { hicon_to_bgra(hicon)? };
+fn pixels_to_render_image(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Option<Arc<gpui_kit::RenderImage>> {
     let buffer = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)?;
-    let frame = image::Frame::new(buffer);
-    Some(Arc::new(gpui_kit::RenderImage::new([frame])))
+    Some(Arc::new(gpui_kit::RenderImage::new([image::Frame::new(
+        buffer,
+    )])))
 }
 
+fn png_to_render_image(bytes: &[u8]) -> Option<Arc<gpui_kit::RenderImage>> {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    pixels_to_render_image(width, height, rgba.into_raw())
+}
+
+/// 解析插件传入的图标字节（.ico 容器、PNG 或原生图标资源）
+unsafe fn decode_icon_bytes(bytes: &[u8]) -> Option<Arc<gpui_kit::RenderImage>> {
+    unsafe {
+        if bytes.len() >= 22 && bytes[0..4] == [0, 0, 1, 0] {
+            let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+            let mut best: Option<(&[u8], u8)> = None;
+
+            for index in 0..count {
+                let entry = 6 + index * 16;
+                if entry + 16 > bytes.len() {
+                    break;
+                }
+                let width = bytes[entry];
+                let size_in_res = u32::from_le_bytes([
+                    bytes[entry + 8],
+                    bytes[entry + 9],
+                    bytes[entry + 10],
+                    bytes[entry + 11],
+                ]) as usize;
+                let offset = u32::from_le_bytes([
+                    bytes[entry + 12],
+                    bytes[entry + 13],
+                    bytes[entry + 14],
+                    bytes[entry + 15],
+                ]) as usize;
+
+                if offset + size_in_res > bytes.len() {
+                    continue;
+                }
+                let slice = &bytes[offset..offset + size_in_res];
+
+                // 优先 32×32，其次取首个可用帧
+                best = match best {
+                    Some((_, 32)) => best,
+                    Some((_, best_width)) if width == 32 || width > best_width => {
+                        Some((slice, width))
+                    }
+                    Some(existing) => Some(existing),
+                    None => Some((slice, width)),
+                };
+            }
+
+            if let Some((slice, _)) = best {
+                let hicon =
+                    CreateIconFromResourceEx(slice, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR)
+                        .ok()?;
+                let pixels = hicon_to_bgra(hicon);
+                let _ = DestroyIcon(hicon);
+                return pixels.and_then(|(w, h, px)| pixels_to_render_image(w, h, px));
+            }
+        }
+
+        if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            return png_to_render_image(bytes);
+        }
+
+        let hicon =
+            CreateIconFromResourceEx(bytes, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR).ok()?;
+        let pixels = hicon_to_bgra(hicon);
+        let _ = DestroyIcon(hicon);
+        pixels.and_then(|(w, h, px)| pixels_to_render_image(w, h, px))
+    }
+}
+
+/// 把 HICON 拆成像素后释放其附属位图；HICON 本身由调用方负责 DestroyIcon。
 unsafe fn hicon_to_bgra(hicon: HICON) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut info = ICONINFO::default();
         GetIconInfo(hicon, &mut info).ok()?;
 
-        let result = if !info.hbmColor.is_invalid() {
-            color_bitmap_to_bgra(info.hbmColor, info.hbmMask)
-        } else {
+        let result = if info.hbmColor.is_invalid() {
             None
+        } else {
+            hbitmap_to_bgra(info.hbmColor, Some(info.hbmMask))
         };
 
         if !info.hbmColor.is_invalid() {
@@ -331,9 +547,9 @@ unsafe fn hicon_to_bgra(hicon: HICON) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-unsafe fn color_bitmap_to_bgra(
-    hbm_color: windows::Win32::Graphics::Gdi::HBITMAP,
-    hbm_mask: windows::Win32::Graphics::Gdi::HBITMAP,
+unsafe fn hbitmap_to_bgra(
+    hbm_color: HBITMAP,
+    hbm_mask: Option<HBITMAP>,
 ) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut bitmap = BITMAP::default();
@@ -379,11 +595,12 @@ unsafe fn color_bitmap_to_bgra(
         }
 
         // 部分旧版图标不带 Alpha 通道，此时借助 1bpp AND 掩码恢复透明区域。
-        if !pixels.chunks_exact(4).any(|pixel| pixel[3] != 0) {
-            if let Some(mask) = read_mask_bits(hdc, hbm_mask, width, height) {
-                for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-                    pixel[3] = if mask[index] { 0 } else { 255 };
-                }
+        let lacks_alpha = !pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0);
+        if lacks_alpha
+            && let Some(bits) = hbm_mask.and_then(|mask| read_mask_bits(hdc, mask, width, height))
+        {
+            for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                pixel[3] = if bits[index] { 0 } else { 255 };
             }
         }
 
@@ -394,7 +611,7 @@ unsafe fn color_bitmap_to_bgra(
 
 unsafe fn read_mask_bits(
     hdc: windows::Win32::Graphics::Gdi::HDC,
-    hbm_mask: windows::Win32::Graphics::Gdi::HBITMAP,
+    hbm_mask: HBITMAP,
     width: u32,
     height: u32,
 ) -> Option<Vec<bool>> {
@@ -403,7 +620,7 @@ unsafe fn read_mask_bits(
             return None;
         }
 
-        let stride = ((width as usize + 31) / 32) * 4;
+        let stride = (width as usize).div_ceil(32) * 4;
         let mut bits = vec![0u8; stride * height as usize];
         let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -440,5 +657,69 @@ unsafe fn read_mask_bits(
             }
         }
         Some(mask)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_aliases_resolve_to_canonical_names() {
+        assert_eq!(canonical_ref("dir"), "folder");
+        assert_eq!(canonical_ref("Directory"), "folder");
+        assert_eq!(canonical_ref("doc"), "file");
+        assert_eq!(canonical_ref("failed"), "error");
+        assert_eq!(canonical_ref("done"), "success");
+        assert_eq!(canonical_ref("warning"), "warn");
+        assert_eq!(canonical_ref("tip"), "info");
+        assert_eq!(canonical_ref("gear"), "settings");
+        assert_eq!(
+            canonical_ref(r"C:\Windows\explorer.exe"),
+            r"C:\Windows\explorer.exe"
+        );
+    }
+
+    #[test]
+    fn size_buckets_round_up_and_pin_presets() {
+        assert_eq!(bucket_size(r"C:\a.lnk", 30), 32);
+        assert_eq!(bucket_size(r"C:\a.lnk", 33), 40);
+        assert_eq!(bucket_size(r"C:\a.lnk", 45), 48);
+        assert_eq!(bucket_size(r"C:\a.lnk", 60), 64);
+        assert_eq!(bucket_size(r"C:\a.lnk", 96), 64);
+        // 插件缓存与内置预设固定 32，避免尺寸档位错位导致永远取不到图
+        assert_eq!(bucket_size("icon_ref_7", 64), 32);
+        assert_eq!(bucket_size("folder", 64), 32);
+        assert_eq!(bucket_size("calculator", 64), 32);
+    }
+
+    #[test]
+    fn cache_evicts_beyond_limit() {
+        let mut map: HashMap<IconKey, CacheEntry> = HashMap::new();
+        for index in 0..MAX_CACHE_ENTRIES + 40 {
+            map.insert(
+                IconKey {
+                    ref_id: format!("ref_{index}"),
+                    size: 32,
+                },
+                CacheEntry {
+                    image: None,
+                    last_used: index as u64,
+                },
+            );
+        }
+
+        evict(&mut map);
+
+        assert_eq!(map.len(), MAX_CACHE_ENTRIES * 3 / 4);
+        // 最近使用的条目应保留，最旧的被淘汰
+        assert!(map.contains_key(&IconKey {
+            ref_id: format!("ref_{}", MAX_CACHE_ENTRIES + 39),
+            size: 32,
+        }));
+        assert!(!map.contains_key(&IconKey {
+            ref_id: "ref_0".to_string(),
+            size: 32,
+        }));
     }
 }
