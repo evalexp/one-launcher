@@ -182,6 +182,20 @@ pub fn bind_dynamic_libraries<'js>(
                 lib_obj
                     .set(&sym_name, func)
                     .map_err(|e| format!("注入符号 {} 失败: {}", sym_name, e))?;
+            } else if param_types == vec!["u32"] && returns == "void" {
+                let func = Function::new(ctx.clone(), move |val: u32| unsafe {
+                    let sym_bytes = format!("{}\0", s_name);
+                    let fn_ptr: libloading::Symbol<unsafe extern "system" fn(u32)> = lib_c
+                        .get(sym_bytes.as_bytes())
+                        .map_err(|_| rquickjs::Error::Unknown)?;
+                    fn_ptr(val);
+                    Ok::<_, rquickjs::Error>(())
+                })
+                .map_err(|e| e.to_string())?;
+
+                lib_obj
+                    .set(&sym_name, func)
+                    .map_err(|e| format!("注入符号 {} 失败: {}", sym_name, e))?;
             } else if param_types == vec!["u32"] && returns == "bool" {
                 let func = Function::new(ctx.clone(), move |val: u32| unsafe {
                     let sym_bytes = format!("{}\0", s_name);

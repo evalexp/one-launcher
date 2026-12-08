@@ -10,6 +10,7 @@ export const metadata = {
     Everything: {
       path: "./Everything64.dll",
       symbols: [
+        { name: "Everything_SetMax", params: ["u32"], returns: "void" },
         { name: "Everything_SetSearchW", params: ["string"], returns: "void" },
         { name: "Everything_QueryW", params: ["bool"], returns: "bool" },
         { name: "Everything_GetNumResults", params: [], returns: "u32" },
@@ -44,6 +45,16 @@ export function on_query(input) {
   }
 
   // 1. 设置搜索关键词并执行同步检索
+  // 先确定上限，并限制 SDK 侧的结果集。
+  // Everything SDK 默认返回全部匹配结果（宽泛关键词可达数十万条），这些路径会被
+  // 完整拉进本进程内存（实测 130~200 MB）。SetMax 之后 SDK 只返回需要的条数。
+  const cfg = self.get_config();
+  const configured = Number(cfg && cfg.max_results);
+  const maxResults =
+    Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 50;
+  const hardCap = Math.min(maxResults, 500);
+  native.Everything.Everything_SetMax(hardCap);
+
   native.Everything.Everything_SetSearchW(input.trim());
   const ok = native.Everything.Everything_QueryW(true);
   if (!ok) {
@@ -80,12 +91,8 @@ export function on_query(input) {
     return [];
   }
 
-  const cfg = self.get_config();
-  const configured = Number(cfg && cfg.max_results);
-  const maxResults =
-    Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : 50;
   // 硬上限用于防止误配置导致一次性构造超大结果数组。
-  const count = Math.min(total, maxResults, 500);
+  const count = Math.min(total, hardCap);
   const items = [];
 
   for (let i = 0; i < count; i++) {

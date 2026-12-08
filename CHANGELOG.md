@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
   - 解码后的 RGBA 像素按内容哈希共享同一个 `RenderImage`：多个快捷方式指向同一程序、或插件重复注册同一张图时，即使引用路径不同也只占一份图像内存。内容表仅存弱引用，随缓存淘汰自动失效。
 
 ### Fixes
+- **Everything 插件内存占用**：插件此前未调用 `Everything_SetMax`，SDK 会把全盘匹配结果（宽泛关键词可达 70~80 万条）的完整路径拉进本进程，实测单个查询占据 130~200 MB 私有内存。现在查询前按 `max_results`（上限 500）限制 SDK 结果集，宽泛查询的进程峰值从约 200 MB 降到 4 MB 以内。为此给动态库绑定补上 `u32 -> void` 的调用约定。
 - **右键菜单点击穿透**：菜单打开时给遮罩层加上鼠标遮挡（`occlude`），点击菜单项或菜单外部都只作用于菜单本身，不再连带触发位于同一坐标的结果行 `on_select`。
 
 ### Features
