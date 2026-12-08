@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Features
-- **通用 FFI 动态绑定**：`dynamic_library` 不再依赖硬编码的签名分支，改为在运行期通过 `libffi` 按任意 `params` / `returns` 组合构造调用，支持整数（i8~u64 / usize / isize）、浮点（f32 / f64）、`bool`、`void`、裸指针、UTF-16 字符串与输出缓冲区。插件作者可以自由声明任意 DLL 的任意导出符号，多库同时声明互不影响；不支持的参数类型在加载阶段直接报错。
-  - 符号声明必须与 DLL 真实签名一致，宿主不做任何针对具体 API 的推断。
-  - 声明了 `buffer` 参数的符号统一返回 `{ value, buffers }`，`value` 为真实返回值，`buffers` 为按声明顺序的各输出缓冲区文本；缓冲区容量可用符号级 `buffer_size` 覆盖（默认 512）。
+- **通用 FFI 动态绑定**：`dynamic_library` 不再依赖硬编码的签名分支，改为在运行期通过 `libffi` 按任意 `params` / `returns` 组合构造调用，支持整数（i8~u64 / usize / isize）、浮点（f32 / f64）、`bool`、`void`、裸指针、UTF-16 字符串与 `ArrayBuffer`。插件作者可以自由声明任意 DLL 的任意导出符号，多库同时声明互不影响；不支持的参数类型在加载阶段直接报错。
+  - 符号声明必须与 DLL 真实签名一致，宿主不做任何针对具体 API 的推断；返回值严格由 `returns` 决定，`string` / `buffer` 不能作为返回类型。
+  - 新增 `launcher.memory.alloc(byteLength)` / `read_utf16(buffer, charCount?)`：原生函数需要输出缓冲区时，插件自己分配 `ArrayBuffer` 并作为普通 `ptr` 参数传入，调用后解码读取。缓冲区由 JS GC 管理，另有 64 MB 单次分配与 256 MB 插件堆上限，超限抛出可定位异常。
 
 ## [v0.2.3] - 2026-12-08
 

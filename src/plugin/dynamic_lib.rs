@@ -304,17 +304,28 @@ pub fn bind_dynamic_libraries<'js>(
                 let raw: String = params
                     .get(j)
                     .map_err(|e| format!("解析符号参数类型失败: {}", e))?;
-                let kind = FfiKind::parse(&raw)
-                    .ok_or_else(|| format!("符号 {} 的参数类型 '{}' 不受支持", sym_name, raw))?;
+                let kind = FfiKind::parse(&raw).ok_or_else(|| {
+                    let hint = if raw.to_ascii_lowercase().contains("buffer")
+                        || raw.eq_ignore_ascii_case("out")
+                    {
+                        "；需要输出缓冲区时，请改用 launcher.memory.alloc 分配 ArrayBuffer，并以 'ptr' 类型传入"
+                    } else {
+                        "；支持的类型: void/bool/i8..u64/usize/isize/f32/f64/ptr/string"
+                    };
+                    format!("符号 {} 的参数类型 '{}' 不受支持{}", sym_name, raw, hint)
+                })?;
                 param_kinds.push(kind);
             }
 
-            let return_kind = FfiKind::parse(&returns)
-                .ok_or_else(|| format!("符号 {} 的返回类型 '{}' 不受支持", sym_name, returns))?;
+            let return_kind = FfiKind::parse(&returns).ok_or_else(|| {
+                format!(
+                    "符号 {} 的返回类型 '{}' 不受支持；请写 DLL 中的真实返回类型，输出缓冲区请通过 launcher.memory.alloc 以参数形式传入",
+                    sym_name, returns
+                )
+            })?;
             if return_kind == FfiKind::Str {
                 return Err(format!(
-                    "符号 {} 不能以 string 作为返回类型：请声明真实返回类型，\
-                     需要文本输出时用 launcher.memory.alloc 传入缓冲区，再用 read_utf16 读取",
+                    "符号 {} 不能以 string 作为返回类型：请声明真实返回类型；需要文本输出时用 launcher.memory.alloc 传入缓冲区，再用 read_utf16 读取",
                     sym_name
                 ));
             }
