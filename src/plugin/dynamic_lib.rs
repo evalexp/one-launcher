@@ -111,9 +111,18 @@ enum CValue {
     Isize(isize),
     F32(f32),
     F64(f64),
-    Ptr(*const c_void),
-    /// 以 NUL 结尾的 UTF-16 缓冲区（入参字符串或输出缓冲）
-    Wide(Vec<u16>),
+    /// 裸指针参数，存地址值本身
+    Ptr(usize),
+    /// 以 NUL 结尾的 UTF-16 缓冲区（字符串入参）
+    ///
+    /// `ptr` 在构造时物化为缓冲区地址：libffi 只保存参数地址，若在调用处
+    /// 临时计算 `as_ptr()`，临时值随闭包结束销毁，参数会变成悬垂指针。
+    Wide {
+        /// 持有缓冲区所有权，保证 `ptr` 在调用期间有效
+        #[allow(dead_code)]
+        data: Vec<u16>,
+        ptr: usize,
+    },
 }
 
 impl CValue {
@@ -132,8 +141,8 @@ impl CValue {
             Self::Isize(v) => Arg::new(v),
             Self::F32(v) => Arg::new(v),
             Self::F64(v) => Arg::new(v),
-            // 指针与缓冲区在调用处显式转为 usize 后传参，这里不会被命中
-            Self::Ptr(_) | Self::Wide(_) => Arg::new(&0usize),
+            Self::Ptr(v) => Arg::new(v),
+            Self::Wide { ptr, .. } => Arg::new(ptr),
         }
     }
 }
@@ -187,16 +196,17 @@ fn js_to_cvalue<'js>(
                 }
                 None => 0,
             };
-            CValue::Ptr(address as *const c_void)
+            CValue::Ptr(address)
         }
         FfiKind::Str => {
             let text = value
                 .and_then(|v| v.as_string())
                 .and_then(|s| s.to_string().ok())
                 .unwrap_or_default();
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            wide.push(0);
-            CValue::Wide(wide)
+            let mut data: Vec<u16> = text.encode_utf16().collect();
+            data.push(0);
+            let ptr = data.as_ptr() as usize;
+            CValue::Wide { data, ptr }
         }
         FfiKind::Void => CValue::I32(0),
     })
@@ -372,16 +382,35 @@ pub fn bind_dynamic_libraries<'js>(
                         values.push(js_to_cvalue(&ctx, *kind, provided)?);
                     }
 
-                    let args: Vec<Arg> = values
-                        .iter()
-                        .map(|v| match v {
-                            CValue::Wide(buf) => Arg::new(&(buf.as_ptr() as usize)),
-                            CValue::Ptr(p) => Arg::new(&(*p as usize)),
-                            other => other.as_arg(),
-                        })
-                        .collect();
+                    // 每个参数都取 values 内部字段的地址，保证在 cif.call 期间有效
+                    let args: Vec<Arg> = values.iter().map(CValue::as_arg).collect();
 
-                    let raw: u64 = unsafe { cif.call(CodePtr(fn_ptr as *mut c_void), &args) };
+                    // 按返回类型的真实宽度读取：libffi 只写对应的字节数，
+                    // 用 u64 统一接收会让窄类型的高位保持未初始化（UB）。
+                    let raw: u64 = unsafe {
+                        let fun = CodePtr(fn_ptr as *mut c_void);
+                        match spec.returns {
+                            FfiKind::Void => {
+                                cif.call::<()>(fun, &args);
+                                0
+                            }
+                            FfiKind::Bool => cif.call::<i32>(fun, &args) as u64,
+                            FfiKind::I8 => cif.call::<i8>(fun, &args) as u64,
+                            FfiKind::U8 => cif.call::<u8>(fun, &args) as u64,
+                            FfiKind::I16 => cif.call::<i16>(fun, &args) as u64,
+                            FfiKind::U16 => cif.call::<u16>(fun, &args) as u64,
+                            FfiKind::I32 => cif.call::<i32>(fun, &args) as u64,
+                            FfiKind::U32 => cif.call::<u32>(fun, &args) as u64,
+                            FfiKind::I64 | FfiKind::Isize => cif.call::<i64>(fun, &args) as u64,
+                            FfiKind::U64 | FfiKind::Usize | FfiKind::Ptr => {
+                                cif.call::<u64>(fun, &args)
+                            }
+                            FfiKind::F32 => cif.call::<f32>(fun, &args).to_bits() as u64,
+                            FfiKind::F64 => cif.call::<f64>(fun, &args).to_bits(),
+                            // 加载阶段已禁止 string 作为返回类型
+                            FfiKind::Str => 0,
+                        }
+                    };
 
                     if std::env::var_os("ONELAUNCHER_FFI_TRACE").is_some() {
                         info!("FFI 调用 {} -> 返回类型 {:?}", name_for_log, spec.returns);

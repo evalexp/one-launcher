@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixes
+- **动态库调用段错误**：libffi 参数只保存地址，此前字符串与指针参数在调用处临时计算 `usize` 后取引用，闭包返回时临时值销毁，参数变成悬垂指针。未优化的 debug 构建里栈槽未被复用而侥幸正确，release 下读到野指针，Everything 插件查询 `fs: l` 时进程直接闪退。现在参数值物化在 `CValue` 内部，`cif.call` 期间地址稳定。
+- **返回值按真实宽度读取**：`void` 返回的函数不再读取未初始化的 `rvalue`；窄整数与 `f32` 返回值改为按各自类型读取，消除同类未定义行为。
+
 ## [v0.3.0] - 2026-12-08
 
 ### Features
