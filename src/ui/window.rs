@@ -31,18 +31,20 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
-    IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINDOW_EX_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_USER, WNDCLASSW, WS_CAPTION, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCAPTION,
+    HWND_TOPMOST, IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_NCLBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_CAPTION, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -58,6 +60,8 @@ const WINDOW_PADDING: f32 = 0.0;
 const HEADER_HEIGHT: f32 = 42.0;
 const ROW_HEIGHT: f32 = 58.0;
 const ICON_LOGICAL_SIZE: f32 = 30.0;
+/// 顶部拖动条高度：位于输入框文字上方的空白处，不遮挡输入
+const DRAG_BAR_HEIGHT: f32 = 8.0;
 /// 右键菜单尺寸
 const MENU_WIDTH: f32 = 208.0;
 const MENU_ITEM_HEIGHT: f32 = 30.0;
@@ -147,9 +151,17 @@ static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAUNCHER_VISIBLE: AtomicBool = AtomicBool::new(false);
 static LAUNCHER_WAS_FOREGROUND: AtomicBool = AtomicBool::new(false);
 static HIDE_ON_BLUR: AtomicBool = AtomicBool::new(true);
+/// 是否沿用上次拖动位置（跟随配置热重载）
+static REMEMBER_POSITION: AtomicBool = AtomicBool::new(false);
+/// 本次运行中最后一次拖动后的窗口外框左上角（屏幕坐标）
+static LAST_WINDOW_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
 static LAST_SHOWN_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon>>> = OnceLock::new();
 static HOTKEY_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn last_window_pos() -> &'static Mutex<Option<(i32, i32)>> {
+    LAST_WINDOW_POS.get_or_init(|| Mutex::new(None))
+}
 
 fn last_shown_at() -> &'static Mutex<Option<Instant>> {
     LAST_SHOWN_AT.get_or_init(|| Mutex::new(None))
@@ -261,6 +273,33 @@ struct PendingMenu {
     payload: String,
 }
 
+/// 通过 Win32 原生移动循环拖动窗口（GPUI 的 Windows 后端未实现 start_window_move）。
+///
+/// 注意必须用 `PostMessageW` 而不是 `SendMessageW`：同步调用会让系统移动循环在
+/// UI 线程上重入 GPUI 的消息处理，导致借用冲突并直接崩溃退出。
+/// 异步投递后由系统消息循环处理，拖动期间窗口保持前台；窗口位置在隐藏时记录。
+fn start_window_drag(window: &mut Window) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+
+    unsafe {
+        let _ = ReleaseCapture();
+
+        // 非客户区鼠标消息使用屏幕坐标；传 (0,0) 会让系统把窗口拽到屏幕左上角
+        let mut cursor = windows::Win32::Foundation::POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let lparam = (((cursor.y as isize) << 16) | (cursor.x as isize & 0xFFFF)) as isize;
+
+        let _ = PostMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            WPARAM(HTCAPTION as usize),
+            LPARAM(lparam),
+        );
+    }
+}
+
 /// 启动器主视图
 struct LauncherView {
     config_mgr: ConfigManager,
@@ -295,6 +334,7 @@ impl LauncherView {
         tx_response: async_channel::Sender<PluginWorkerResponse>,
     ) -> Self {
         let cfg = config_mgr.get();
+        REMEMBER_POSITION.store(cfg.general.remember_position, Ordering::Relaxed);
         let plugin_prefixes = extract_plugin_prefixes(&cfg.plugins);
 
         let (tx_worker, rx_task) = crossbeam_channel::unbounded::<PluginWorkerTask>();
@@ -829,7 +869,17 @@ impl LauncherView {
         cx.notify();
     }
 
-    fn hide(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 记录当前窗口位置：remember_position 为 true 时下次唤出沿用
+        if let Some(hwnd) = hwnd_of(window) {
+            unsafe {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    *last_window_pos().lock() = Some((rect.left, rect.top));
+                }
+            }
+        }
+
         if let Some(menu) = self.context_menu.take() {
             self.send_menu_dismiss(&menu.plugin_id);
         }
@@ -855,6 +905,10 @@ impl LauncherView {
                 .unwrap_or(1080.0),
         );
         self.apply_geometry_now(window, cx);
+        // 尺寸未变时 apply_geometry 不会触发定位，这里强制重新定位一次：
+        // 配置为居中时要回到中央，配置为记忆位置时要回到上次拖动处。
+        let (width, height) = self.desired_size(window, cx);
+        post_to_tray(WM_APP_POSITION, width as usize, height as isize);
 
         post_to_tray(WM_APP_SHOW, 0, 0);
         LAUNCHER_VISIBLE.store(true, Ordering::Relaxed);
@@ -906,6 +960,7 @@ impl LauncherView {
                     new_cfg.network.get_effective_proxy().map(str::to_string),
                 );
                 HIDE_ON_BLUR.store(new_cfg.general.hide_on_blur, Ordering::Relaxed);
+                REMEMBER_POSITION.store(new_cfg.general.remember_position, Ordering::Relaxed);
                 *hotkey_text().lock() = new_cfg.general.hotkey.clone();
 
                 match crate::autostart::sync(new_cfg.general.auto_start) {
@@ -1013,6 +1068,19 @@ impl LauncherView {
                     .text_color(rgb(COLOR_FAINT))
                     .child(hotkey),
             )
+            // 顶部 8px 拖动条放在最后：Input 占满 header 高度，只有后添加才能位于其上层
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(DRAG_BAR_HEIGHT))
+                    .cursor_grab()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        start_window_drag(window);
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1033,6 +1101,11 @@ impl LauncherView {
             // 不再叠加独立底色，让卡片渐变连贯到圆角底部
             .border_t_1()
             .border_color(rgb(COLOR_BORDER).opacity(0.55))
+            // 状态栏没有点击/输入语义，整块都可以用来拖动窗口
+            .cursor_grab()
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                start_window_drag(window);
+            })
             .child(
                 // 与输入文字、结果行图标共用同一左边距（16px）
                 div()
@@ -1523,8 +1596,44 @@ unsafe fn position_window(hwnd: HWND, width: f32, height: f32) {
 
         let outer_width = physical_width + border_width.max(0);
         let outer_height = physical_height + border_height.max(0);
-        let x = left + (right - left - outer_width) / 2;
-        let y = top + ((bottom - top) as f32 * 0.22) as i32;
+
+        // 记忆位置优先：窗口外框左上角，夹到该点所在显示器的工作区内，
+        // 避免拖动后拔掉副屏或改分辨率导致窗口跑到屏幕之外。
+        let remembered = if REMEMBER_POSITION.load(Ordering::Relaxed) {
+            *last_window_pos().lock()
+        } else {
+            None
+        };
+
+        let (x, y) = match remembered {
+            Some((rx, ry)) => {
+                let monitor = MonitorFromPoint(
+                    windows::Win32::Foundation::POINT { x: rx, y: ry },
+                    MONITOR_DEFAULTTONEAREST,
+                );
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let (wl, wt, wr, wb) = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    (
+                        info.rcWork.left,
+                        info.rcWork.top,
+                        info.rcWork.right,
+                        info.rcWork.bottom,
+                    )
+                } else {
+                    (left, top, right, bottom)
+                };
+                let max_x = (wr - outer_width).max(wl);
+                let max_y = (wb - outer_height).max(wt);
+                (rx.clamp(wl, max_x), ry.clamp(wt, max_y))
+            }
+            None => (
+                left + (right - left - outer_width) / 2,
+                top + ((bottom - top) as f32 * 0.22) as i32,
+            ),
+        };
 
         let _ = SetWindowPos(
             hwnd,

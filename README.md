@@ -32,6 +32,8 @@ Windows 原生启动器：GPUI-Kit 渲染的现代界面 + QuickJS 插件体系�
 hotkey = "Alt+Space"
 max_results = 8
 auto_start = false
+# 唤出时是否沿用上次拖动位置（false = 始终居中）
+remember_position = false
 
 [appearance]
 width = 680

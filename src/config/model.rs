@@ -43,6 +43,8 @@ pub struct GeneralConfig {
     pub plugin_debounce_ms: u32,
     /// 是否随 Windows 登录自动启动（写入当前用户 Run 注册表项，可在任务管理器-启动中查看与禁用）
     pub auto_start: bool,
+    /// 唤出时是否沿用上次拖动后的窗口位置（false = 始终居中显示）
+    pub remember_position: bool,
 }
 
 impl Default for GeneralConfig {
@@ -54,6 +56,7 @@ impl Default for GeneralConfig {
             max_results: 9,
             plugin_debounce_ms: 100,
             auto_start: false,
+            remember_position: false,
         }
     }
 }

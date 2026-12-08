@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - **右键菜单点击穿透**：菜单打开时给遮罩层加上鼠标遮挡（`occlude`），点击菜单项或菜单外部都只作用于菜单本身，不再连带触发位于同一坐标的结果行 `on_select`。
 
 ### Features
+- **窗口拖动与位置记忆**：卡片顶部 8px 空白条与底部状态栏都可拖动窗口（悬停显示抓手光标，走系统移动循环，支持 Aero Snap）；新增 `general.remember_position`（默认 `false`）。默认每次唤出都居中；设为 `true` 时沿用本次运行中最后一次拖动的位置，并夹紧到该位置所在显示器的工作区，避免拖出屏幕后找不回。
 - **Tab 补全**：选中插件条目后按 `Tab`，输入框自动补成 `<prefix> <item.id>` 并立即重新查询（如 `dbg: th` 选中「线程统计」后按 Tab 变为 `dbg: threads`）。重复按 Tab 幂等；应用条目与菜单打开时不触发。
 - **插件调试接口 `launcher.debug`**：提供 `memory()` / `handles()` / `threads()` / `runtime()` / `snapshot()` 实时指标读取，以及 `dump()`（minidump，含完整内存与句柄表）与 `export()`（JSONL 追加）两种落盘方式；`set_output()` 可指定输出目录。全部接口仅在插件主动调用时执行，宿主不做后台采样。
 - **debug 插件**：`dbg:` 前缀，查询即显示内存/句柄/线程/QuickJS 运行时数值，回车复制 JSON；`dbg: dump` 导出内存转储、`dbg: export` 追加统计快照、`dbg: output <dir>` 设置输出目录。

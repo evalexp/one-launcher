@@ -20,6 +20,9 @@ plugin_debounce_ms = 100
 # 是否随 Windows 登录自动启动
 # 写入当前用户注册表 Run 项，可在「任务管理器 → 启动」中看到 OneLauncher 并随时禁用
 auto_start = false
+# 唤出时是否沿用上次拖动后的窗口位置
+# false: 始终显示在屏幕中央；true: 保留本次运行中最后一次拖动的位置（重启后回到居中）
+remember_position = false
 
 [appearance]
 # 启动器窗口宽度 (像素，最小为 500)
