@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [v0.2.3] - 2026-12-08
 
 ### Performance
 - **应用启动线程模型**：启动请求改投递到单个常驻 Worker 串行执行，不再每次新建并分离一个线程；Worker 线程生命周期内只初始化一次 COM STA，避免重复 `CoInitializeEx`/`CoUninitialize`。移除 `launch` 中每次重复设置的进程级 `SetErrorMode`。
@@ -21,7 +21,7 @@ All notable changes to this project will be documented in this file.
 - **插件调试接口 `launcher.debug`**：提供 `memory()` / `handles()` / `threads()` / `runtime()` / `snapshot()` 实时指标读取，以及 `dump()`（minidump，含完整内存与句柄表）与 `export()`（JSONL 追加）两种落盘方式；`set_output()` 可指定输出目录。全部接口仅在插件主动调用时执行，宿主不做后台采样。
 - **debug 插件**：`dbg:` 前缀，查询即显示内存/句柄/线程/QuickJS 运行时数值，回车复制 JSON；`dbg: dump` 导出内存转储、`dbg: export` 追加统计快照、`dbg: output <dir>` 设置输出目录。
 - **插件右键菜单**：新增可选生命周期 `on_rclick(item)`，插件可为结果条目返回上下文菜单；菜单项支持闭包动作（`action: () => {}`）、字符串动作与显式 `id`。闭包由插件 Context 内的注册表持有，宿主只传递可序列化的 `id`，点击时在同一 Worker 线程按 id 执行，避免跨 FFI 持久化 JS 函数。
-- **`on_menu_select(item, actionId)`**：处理以字符串 / id 声明的菜单动作，需与 `on_menu_select` 配合使用。
+- **`on_menu_select(item, actionId)`**：处理以字符串 / id 声明的菜单动作，需与 `on_rclick` 配合使用。
 - **右键菜单 UI**：右键插件条目弹出浮层菜单，支持 `Up` / `Down` 切换、`Enter` 执行、`Esc` 或点击外部关闭；菜单打开期间独占键盘输入。未实现 `on_rclick` 的旧插件完全兼容，右键不显示菜单。
 - **Everything 插件示例**：新增右键菜单（打开文件/文件夹、复制完整路径、打开所在目录）。
 
