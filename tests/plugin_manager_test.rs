@@ -51,10 +51,10 @@ path = "plugins/demo_plugin"
     let empty_items = pm.query("pm", "");
     assert_eq!(empty_items.len(), 4);
     let ids: Vec<String> = empty_items.iter().map(|i| i.id.clone()).collect();
-    assert!(ids.contains(&"guide-install".to_string()));
-    assert!(ids.contains(&"guide-enable".to_string()));
-    assert!(ids.contains(&"guide-disable".to_string()));
-    assert!(ids.contains(&"guide-uninstall".to_string()));
+    assert!(ids.contains(&"install".to_string()));
+    assert!(ids.contains(&"enable".to_string()));
+    assert!(ids.contains(&"disable".to_string()));
+    assert!(ids.contains(&"uninstall".to_string()));
 
     // 2. 测试 install 解析 GitHub index.js 地址
     let install_items = pm.query(
@@ -62,7 +62,14 @@ path = "plugins/demo_plugin"
         "install github.com/evalexp/one-launcher-plugins/weather/index.js",
     );
     assert_eq!(install_items.len(), 1);
-    assert_eq!(install_items[0].id, "install-weather");
+    assert!(
+        install_items[0]
+            .id
+            .starts_with("install https://raw.githubusercontent.com/evalexp/one-launcher-plugins/"),
+        "install 条目的 id 应为可直接执行的完整地址，实际为 {}",
+        install_items[0].id
+    );
+    assert!(install_items[0].id.ends_with("/weather/index.js"));
     assert_eq!(install_items[0].badge, "安装");
     assert!(install_items[0].subtitle.contains("weather/index.js"));
 
@@ -70,17 +77,17 @@ path = "plugins/demo_plugin"
     let un_all = pm.query("pm", "uninstall");
     assert!(un_all.len() >= 2);
     let un_ids: Vec<String> = un_all.iter().map(|i| i.id.clone()).collect();
-    assert!(un_ids.contains(&"uninstall-calc_mock".to_string()));
-    assert!(un_ids.contains(&"uninstall-demo_plugin".to_string()));
+    assert!(un_ids.contains(&"uninstall calc_mock".to_string()));
+    assert!(un_ids.contains(&"uninstall demo_plugin".to_string()));
 
     // 4. 测试 uninstall 按前缀匹配名字与 ID
     let un_calc = pm.query("pm", "uninstall calc_mock");
     assert_eq!(un_calc.len(), 1);
-    assert_eq!(un_calc[0].id, "uninstall-calc_mock");
+    assert_eq!(un_calc[0].id, "uninstall calc_mock");
 
     let un_demo = pm.query("pm", "uninstall 演示");
     assert_eq!(un_demo.len(), 1);
-    assert_eq!(un_demo[0].id, "uninstall-demo_plugin");
+    assert_eq!(un_demo[0].id, "uninstall demo_plugin");
 
     // 5. 测试 uninstall 命中不存在的前缀
     let un_none = pm.query("pm", "uninstall non_existent_prefix");
@@ -90,7 +97,7 @@ path = "plugins/demo_plugin"
     // 6. 测试执行卸载动作 (模拟回车选中 uninstall-calc_mock)
     let payload =
         r#"{"action":"uninstall","pluginId":"calc_mock","pluginPath":"plugins/calc_mock"}"#;
-    pm.select("pm", "uninstall-calc_mock", payload);
+    pm.select("pm", "uninstall calc_mock", payload);
 
     // 验证 config.toml 中的 [plugins.calc_mock] 已被移除
     let updated_toml = fs::read_to_string(&mock_config).unwrap();
@@ -108,20 +115,20 @@ path = "plugins/demo_plugin"
     let dis_list = pm.query("pm", "disable");
     let dis_ids: Vec<String> = dis_list.iter().map(|i| i.id.clone()).collect();
     assert!(
-        dis_ids.contains(&"disable-demo_plugin".to_string()),
+        dis_ids.contains(&"disable demo_plugin".to_string()),
         "已启用的插件必须出现在 disable 列表中"
     );
 
     let en_list = pm.query("pm", "enable");
     let en_ids: Vec<String> = en_list.iter().map(|i| i.id.clone()).collect();
     assert!(
-        !en_ids.contains(&"enable-demo_plugin".to_string()),
+        !en_ids.contains(&"enable demo_plugin".to_string()),
         "已启用的插件不得出现在 enable 列表中"
     );
 
     // 禁用 demo_plugin
     let dis_payload = r#"{"action":"disable","pluginId":"demo_plugin","pluginName":"演示插件"}"#;
-    pm.select("pm", "disable-demo_plugin", dis_payload);
+    pm.select("pm", "disable demo_plugin", dis_payload);
     let disabled_toml = fs::read_to_string(&mock_config).unwrap();
     assert!(disabled_toml.contains("enabled = false"));
 
@@ -129,14 +136,14 @@ path = "plugins/demo_plugin"
     let en_list_after = pm.query("pm", "enable");
     let en_ids_after: Vec<String> = en_list_after.iter().map(|i| i.id.clone()).collect();
     assert!(
-        en_ids_after.contains(&"enable-demo_plugin".to_string()),
+        en_ids_after.contains(&"enable demo_plugin".to_string()),
         "被禁用的插件必须出现在 enable 列表中"
     );
 
     let dis_list_after = pm.query("pm", "disable");
     let dis_ids_after: Vec<String> = dis_list_after.iter().map(|i| i.id.clone()).collect();
     assert!(
-        !dis_ids_after.contains(&"disable-demo_plugin".to_string()),
+        !dis_ids_after.contains(&"disable demo_plugin".to_string()),
         "已被禁用的插件不得出现在 disable 列表中"
     );
 
@@ -144,15 +151,37 @@ path = "plugins/demo_plugin"
     let un_all_after = pm.query("pm", "uninstall");
     let un_ids_after: Vec<String> = un_all_after.iter().map(|i| i.id.clone()).collect();
     assert!(
-        un_ids_after.contains(&"uninstall-demo_plugin".to_string()),
+        un_ids_after.contains(&"uninstall demo_plugin".to_string()),
         "uninstall 必须包含所有插件"
     );
 
     // 重新启用 demo_plugin
     let en_payload = r#"{"action":"enable","pluginId":"demo_plugin","pluginName":"演示插件"}"#;
-    pm.select("pm", "enable-demo_plugin", en_payload);
+    pm.select("pm", "enable demo_plugin", en_payload);
     let enabled_toml = fs::read_to_string(&mock_config).unwrap();
     assert!(enabled_toml.contains("enabled = true"));
+
+    // 引导项 id 与子命令同名：Tab 补全后应进入该子命令的提示/列表态
+    assert_eq!(pm.query("pm", "install")[0].id, "prompt-install-url");
+
+    // Tab 补全闭环：具体条目把 item.id 原样拼进输入框，回传后必须仍能命中同一条目
+    for input in ["enable", "disable", "uninstall"] {
+        for item in pm.query("pm", input) {
+            if item.id.starts_with("no-")
+                || item.id == "prompt-install-url"
+                || item.id == "invalid-url"
+            {
+                continue;
+            }
+            let again = pm.query("pm", &item.id);
+            assert!(
+                again.iter().any(|i| i.id == item.id),
+                "Tab 补全回传 \"{}\" 后未命中该条目（输入 {}）",
+                item.id,
+                input
+            );
+        }
+    }
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
@@ -368,7 +397,13 @@ export function on_select(item) {}
         "install gitee.com/evalexp/my-tool/raw/master/index.js",
     );
     assert_eq!(gitee_items.len(), 1);
-    assert_eq!(gitee_items[0].id, "install-my-tool");
+    assert!(
+        gitee_items[0]
+            .id
+            .starts_with("install https://gitee.com/evalexp/my-tool/"),
+        "install 条目的 id 应为可直接执行的完整地址，实际为 {}",
+        gitee_items[0].id
+    );
     assert!(
         gitee_items[0]
             .subtitle
@@ -379,7 +414,7 @@ export function on_select(item) {}
     let direct_url = format!("http://127.0.0.1:{}/native_plugin/index.js", port);
     let direct_items = pm.query("pm", &format!("install {}", direct_url));
     assert_eq!(direct_items.len(), 1);
-    assert_eq!(direct_items[0].id, "install-native_plugin");
+    assert_eq!(direct_items[0].id, format!("install {}", direct_url));
 
     // 3. 执行安装Direct HTTP URL插件（包含 metadata.native 与 parameterless launcher.cache_icon）
     let raw_url = format!("http://127.0.0.1:{}/native_plugin/index.js", port);

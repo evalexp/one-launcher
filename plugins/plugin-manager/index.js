@@ -930,7 +930,7 @@ export function on_query(input) {
   if (!raw) {
     return [
       {
-        id: "guide-install",
+        id: "install",
         title: "安装插件 (Install Plugin)",
         subtitle: "输入: install <github/gitee/直链> 下载并安装新插件",
         icon: "info",
@@ -938,7 +938,7 @@ export function on_query(input) {
         payload: { action: "guide" }
       },
       {
-        id: "guide-enable",
+        id: "enable",
         title: "启用插件 (Enable Plugin)",
         subtitle: "输入: enable 浏览当前已禁用的插件并一键启用",
         icon: "success",
@@ -946,7 +946,7 @@ export function on_query(input) {
         payload: { action: "guide" }
       },
       {
-        id: "guide-disable",
+        id: "disable",
         title: "禁用插件 (Disable Plugin)",
         subtitle: "输入: disable 浏览当前已启用的插件并一键禁用",
         icon: "warn",
@@ -954,7 +954,7 @@ export function on_query(input) {
         payload: { action: "guide" }
       },
       {
-        id: "guide-uninstall",
+        id: "uninstall",
         title: "卸载插件 (Uninstall Plugin)",
         subtitle: "输入: uninstall 浏览已安装列表或指定插件名回车彻底卸载",
         icon: "error",
@@ -993,7 +993,7 @@ export function on_query(input) {
     }
 
     return filtered.map(p => ({
-      id: `enable-${p.id}`,
+      id: `enable ${p.id}`,
       title: `启用插件: ${p.name} (${p.id})`,
       subtitle: `前缀: ${p.prefix || "无"} | 路径: ${p.path} (回车启用并热重载)`,
       icon: "success",
@@ -1031,7 +1031,7 @@ export function on_query(input) {
     }
 
     return filtered.map(p => ({
-      id: `disable-${p.id}`,
+      id: `disable ${p.id}`,
       title: `禁用插件: ${p.name} (${p.id})`,
       subtitle: `前缀: ${p.prefix || "无"} | 路径: ${p.path} (回车禁用并热重载)`,
       icon: "warn",
@@ -1069,7 +1069,7 @@ export function on_query(input) {
     }
 
     return filtered.map(p => ({
-      id: `uninstall-${p.id}`,
+      id: `uninstall ${p.id}`,
       title: `卸载插件: ${p.name} (${p.id})`,
       subtitle: `状态: ${p.enabled ? "已启用" : "已禁用"} | 路径: ${p.path} (回车彻底卸载)`,
       icon: "error",
@@ -1113,7 +1113,7 @@ export function on_query(input) {
 
     return [
       {
-        id: `install-${parsed.pluginId}`,
+        id: `install ${parsed.rawUrl}`,
         title: `下载并安装插件: ${parsed.pluginId}`,
         subtitle: `来源: ${parsed.rawUrl} (回车解析 metadata、依赖并安装)`,
         icon: "info",
@@ -1126,7 +1126,7 @@ export function on_query(input) {
   // 6. 前缀缩写匹配导航 (如输入 i / e / d / u)
   const options = [
     {
-      id: "guide-install",
+      id: "install",
       title: "安装插件 (Install Plugin)",
       subtitle: "输入: install <github/gitee/直链> 下载并安装新插件",
       icon: "info",
@@ -1134,7 +1134,7 @@ export function on_query(input) {
       payload: { action: "guide" }
     },
     {
-      id: "guide-enable",
+      id: "enable",
       title: "启用插件 (Enable Plugin)",
       subtitle: "输入: enable 浏览当前已禁用的插件并一键启用",
       icon: "success",
@@ -1142,7 +1142,7 @@ export function on_query(input) {
       payload: { action: "guide" }
     },
     {
-      id: "guide-disable",
+      id: "disable",
       title: "禁用插件 (Disable Plugin)",
       subtitle: "输入: disable 浏览当前已启用的插件并一键禁用",
       icon: "warn",
@@ -1150,7 +1150,7 @@ export function on_query(input) {
       payload: { action: "guide" }
     },
     {
-      id: "guide-uninstall",
+      id: "uninstall",
       title: "卸载插件 (Uninstall Plugin)",
       subtitle: "输入: uninstall 浏览已安装列表或指定插件名回车彻底卸载",
       icon: "error",

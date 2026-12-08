@@ -242,7 +242,15 @@ interface SearchResultItem {
 
 因此按 Filter Action 模式设计时，**`item.id` 应当就是用户要输入的命令本身**（如 `quit`、`reload`、`threads`），插件用 `item.id.toLowerCase().startsWith(input)` 过滤即可获得「输入即补全」的完整体验。
 
-参数化命令（如 `install <url>`）不要依赖 Tab：宿主只会补到 `id` 为止，其余参数仍需用户手动输入。
+> [!IMPORTANT]
+> `item.id` 会被原样拼进输入框再回传给 `on_query`，所以 **id 必须写成插件自己能无损解析的精确命令**。
+>
+> | 写法 | Tab 补全结果 | 结果 |
+> | :--- | :--- | :--- |
+> | `id: "disable calculator"` | `pm: disable calculator` | ✅ `on_query` 解析出子命令 `disable` + 参数 `calculator`，精确命中 1 条 |
+> | `` id: `disable-${id}` `` | `pm: disable-calculator` | ❌ 子命令切成 `disable` 后剩下 `-calculator`，匹配不到任何插件 |
+>
+> 参数化命令可以直接把参数写进 id（用空格分隔），这样 Tab 后得到的就是一条可直接回车执行的完整命令。
 
 ---
 

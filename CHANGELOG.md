@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixes
+- **plugin-manager 条目 id 无法被 Tab 补全复用**：`enable-<id>` / `disable-<id>` / `uninstall-<id>` / `install-<pid>` 这类连字符拼接的 id 被 Tab 补全成 `pm: disable-calculator` 后，`on_query` 按子命令切分只会得到 `-calculator`，匹配不到任何插件，补全反而丢失结果。现在 id 改用空格分隔的命令形式（`disable calculator`、`install <url>`），引导项 id 直接是子命令本身（`install` / `enable` / `disable` / `uninstall`），Tab 后输入即为可直接执行的精确命令。
+
 ## [v0.3.1] - 2026-12-08
 
 > [!WARNING]
