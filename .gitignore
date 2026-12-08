@@ -16,3 +16,7 @@ $RECYCLE.BIN/
 
 # Local custom config / logs
 *.log
+
+# Debug plugin artifacts (memory dumps / stats)
+*.dmp
+plugins/debug/stats.jsonl

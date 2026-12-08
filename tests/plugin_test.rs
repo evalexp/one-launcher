@@ -497,3 +497,64 @@ fn test_menu_dismiss_releases_registered_closures() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_debug_plugin_reports_metrics() {
+    let plugin_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/debug");
+    assert!(
+        plugin_dir.join("index.js").exists(),
+        "debug 插件应存在于仓库中"
+    );
+
+    let mut plugins = HashMap::new();
+    plugins.insert(
+        "debug".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "dbg:".to_string(),
+            name: "调试工具".to_string(),
+            path: Some(plugin_dir),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+
+    let mgr = PluginManager::init(&plugins);
+
+    // 空输入列出全部操作
+    let actions = mgr.query("debug", "");
+    let ids: Vec<String> = actions.iter().map(|item| item.id.clone()).collect();
+    for expected in [
+        "mem", "handles", "threads", "runtime", "snapshot", "dump", "export",
+    ] {
+        assert!(ids.contains(&expected.to_string()), "应包含操作 {expected}");
+    }
+
+    // 内存：标题带上私有工作集与工作集数值
+    let mem = mgr.query("debug", "mem");
+    assert_eq!(mem.len(), 1);
+    assert!(
+        mem[0].title.contains("内存"),
+        "标题应包含内存: {}",
+        mem[0].title
+    );
+    assert!(mem[0].title.contains("MB"));
+
+    // 线程：至少当前主线程
+    let threads = mgr.query("debug", "threads");
+    assert_eq!(threads.len(), 1);
+    assert!(threads[0].title.contains("线程"));
+
+    // 句柄：三项都有数值
+    let handles = mgr.query("debug", "handles");
+    assert!(handles[0].title.contains("GDI"));
+
+    // QuickJS 运行时统计
+    let runtime = mgr.query("debug", "runtime");
+    assert!(runtime[0].title.contains("QuickJS"));
+
+    // 快照包含全部四类指标
+    let snapshot = mgr.query("debug", "snapshot");
+    assert!(snapshot[0].title.contains("快照"));
+    assert!(snapshot[0].subtitle.contains("QuickJS"));
+}

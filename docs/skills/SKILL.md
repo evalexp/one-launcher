@@ -287,6 +287,7 @@ export function on_menu_select(item, actionId) {
 | **原生进度条**| `launcher.progress` | `create()`, `show()`, `update()`, `close()` | 独立 UI 消息线程与 GDI 双缓冲原生 Win32 进度条（支持面向对象与单例） |
 | **系统剪贴板**| `launcher.clipboard` | `write_text(str)`, `write(str)` | 系统剪贴板内容写入与同步 |
 | **控制台日志**| `console` | `log`, `info`, `warn`, `error` | 自动绑定插件名称前缀（如 `-[插件名]`），并入 Rust `tracing` 引擎 |
+| **调试诊断**| `launcher.debug` | `memory()`, `handles()`, `threads()`, `runtime()`, `snapshot()`, `dump()`, `export()`, `set_output()`, `get_output()` | 进程内存/句柄/线程与 QuickJS 运行时统计，minidump 导出与 JSONL 记录；全部为主动调用 |
 
 ### 4.1 图标注册 (`launcher.cache_icon`)
 
@@ -562,7 +563,42 @@ launcher.clipboard.write("别名方法");
 
 ---
 
-### 4.10 控制台日志 (`console`)
+### 4.10 调试诊断 (`launcher.debug`)
+
+用于排查内存占用、句柄泄漏与线程堆积。所有接口都是**主动调用才执行**，宿主不会周期性采样，也不会在后台写盘。
+
+| 方法 | 返回 | 说明 |
+| :--- | :--- | :--- |
+| `memory()` | `{ private_bytes, working_set_bytes, peak_working_set_bytes, pagefile_bytes, peak_pagefile_bytes, page_faults }` | 当前进程内存（字节） |
+| `handles()` | `{ kernel, gdi, user }` | 内核句柄、GDI 对象、USER 对象 |
+| `threads()` | `{ count, ids: number[] }` | 当前进程线程总数与线程 ID |
+| `runtime()` | `{ malloc_size, malloc_count, memory_used_size, str_count, obj_count, prop_count, shape_count, js_func_count, array_count }` | QuickJS 运行时堆统计 |
+| `snapshot()` | 上述四项 + `timestamp_ms`、`pid` | 一次性采集全部指标 |
+| `set_output(path)` | 解析后的绝对路径 | 设置输出目录；相对路径基于插件目录，绝对路径原样使用 |
+| `get_output()` | `string` | 当前输出目录，未设置时返回空串 |
+| `dump(name?)` | `{ path, bytes, ok, error? }` | 生成 **minidump**（含完整内存与句柄表），用于事后分析难以复现的内存异常 |
+| `export(label?)` | `{ path, bytes, ok, error? }` | 把一次 `snapshot()` 追加到输出目录下的 `stats.jsonl` |
+
+```javascript
+// 直接读取并展示（结果里直接显示数值）
+const mem = launcher.debug.memory();
+const threads = launcher.debug.threads();
+
+// 设置输出目录，然后按需导出
+launcher.debug.set_output("D:/tmp/one-launcher-debug");
+const dump = launcher.debug.dump();        // -> { ok: true, path: "...", bytes: 152043520 }
+const stats = launcher.debug.export("after-search");
+```
+
+> [!WARNING]
+> `dump()` 使用 `MiniDumpWithFullMemory | MiniDumpWithHandleData`，文件通常比进程私有内存大一个数量级（含虚拟地址空间与模块信息），且**包含进程内存中的敏感数据**。只在需要定位问题时本地生成，分析完及时删除；不要上传到公共位置。
+
+> [!TIP]
+> Release 构建默认不产出 PDB，dump 里的调用栈缺少符号信息。需要精确定位时用带行号的构建（`[profile.release] debug = true`）复现后再导出，分析会更直观。
+
+---
+
+### 4.11 控制台日志 (`console`)
 
 QuickJS 中的 `console` 已桥接至 Rust 原生 `tracing` 日志引擎，支持日志级别输出：
 

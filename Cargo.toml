@@ -8,6 +8,7 @@ description = "A blazingly fast, lightweight launcher for Windows with Everythin
 [dependencies]
 # 序列化与配置
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
 toml = "0.8"
 # 配置迁移：保留注释与格式的 TOML 就地编辑
 toml_edit = "0.22"
@@ -27,6 +28,8 @@ fuzzy-matcher = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rquickjs = "0.14.0"
+# 直接读取 QuickJS 运行时内存统计
+rquickjs-sys = "0.14.0"
 libloading = "0.9.0"
 
 # 网络请求
@@ -63,6 +66,9 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_Globalization",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Kernel",
 ]
 
 # 嵌入 exe 图标与版本信息

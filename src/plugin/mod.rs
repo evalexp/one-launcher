@@ -1,5 +1,6 @@
 pub mod dynamic_lib;
 pub mod host_app;
+pub mod host_debug;
 pub mod host_env;
 pub mod host_fs;
 pub mod host_http;
@@ -139,6 +140,12 @@ pub fn setup_shared_launcher_apis<'js>(
 
     // 注册应用生命周期与配置管理能力 (launcher.app)
     let _ = host_app::register_app(ctx, &launcher, hwnd, config_path);
+
+    // 注册调试能力 (launcher.debug)：内存/句柄/线程/运行时统计与 minidump 导出
+    if let Ok(debug_obj) = Object::new(ctx.clone()) {
+        let _ = host_debug::register_debug(ctx, &debug_obj, plugin_dir);
+        let _ = launcher.set("debug", debug_obj);
+    }
 
     // 注册进度展示能力 (launcher.progress 与 launcher.app.progress)
     if let Ok(app_obj) = launcher.get::<_, Object>("app") {
