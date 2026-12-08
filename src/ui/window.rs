@@ -118,6 +118,8 @@ enum PluginWorkerTask {
         payload: String,
         action_id: String,
     },
+    /// 菜单关闭：让插件释放本次注册的闭包
+    MenuDismiss { plugin_id: String },
 }
 
 /// 插件后台 Worker 返回给 GPUI 主线程的响应
@@ -363,6 +365,9 @@ impl LauncherView {
                             action_id,
                         } => {
                             manager.menu_select(&plugin_id, &item_id, &payload, &action_id);
+                        }
+                        PluginWorkerTask::MenuDismiss { plugin_id } => {
+                            manager.menu_dismiss(&plugin_id);
                         }
                     }
                 }
@@ -660,24 +665,45 @@ impl LauncherView {
             return;
         };
         let _ = self.tx_worker.send(PluginWorkerTask::MenuSelect {
-            plugin_id: menu.plugin_id,
+            plugin_id: menu.plugin_id.clone(),
             item_id: menu.item_id,
             payload: menu.payload,
             action_id,
         });
+        // 其余菜单项的闭包随菜单关闭一起释放
+        self.send_menu_dismiss(&menu.plugin_id);
         cx.notify();
+    }
+
+    /// 关闭当前菜单并通知插件释放闭包
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.context_menu.take() {
+            self.send_menu_dismiss(&menu.plugin_id);
+            cx.notify();
+        }
+    }
+
+    fn send_menu_dismiss(&self, plugin_id: &str) {
+        let _ = self.tx_worker.send(PluginWorkerTask::MenuDismiss {
+            plugin_id: plugin_id.to_string(),
+        });
     }
 
     /// 键盘操作右键菜单，返回 true 表示事件已被消费
     fn handle_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.context_menu.is_none() {
+            return false;
+        }
+        if key == "escape" {
+            self.close_menu(cx);
+            return true;
+        }
+
         let Some(menu) = self.context_menu.as_mut() else {
             return false;
         };
 
         match key {
-            "escape" => {
-                self.context_menu = None;
-            }
             "up" => {
                 menu.selected = if menu.selected == 0 {
                     menu.items.len().saturating_sub(1)
@@ -746,7 +772,9 @@ impl LauncherView {
     }
 
     fn hide(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
+        if let Some(menu) = self.context_menu.take() {
+            self.send_menu_dismiss(&menu.plugin_id);
+        }
         self.pending_menu = None;
         post_to_tray(WM_APP_HIDE, 0, 0);
         LAUNCHER_VISIBLE.store(false, Ordering::Relaxed);
@@ -1140,8 +1168,7 @@ impl Render for LauncherView {
                             && y >= rect_y
                             && y <= rect_y + rect_h;
                         if !inside {
-                            this.context_menu = None;
-                            cx.notify();
+                            this.close_menu(cx);
                         }
                     }),
                 )

@@ -413,3 +413,87 @@ fn test_plugin_context_menu_with_closure_and_string_actions() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_menu_dismiss_releases_registered_closures() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("one_launcher_menu_dismiss_{}", std::process::id()));
+    let _ = fs::create_dir_all(&temp_dir);
+
+    let plugin_dir = temp_dir.join("menu_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let code = r#"
+        export const metadata = { name: "菜单释放测试", prefix: "md:" };
+        globalThis.clicks = 0;
+
+        export function on_query(input) {
+            return [{ id: "row-1", title: "条目", subtitle: "", icon: "file", badge: "测试", payload: {} }];
+        }
+        export function on_select(item) {}
+
+        export function on_rclick(item) {
+            return [
+                { title: "A", action: () => { globalThis.clicks += 1; } },
+                { title: "B", action: () => { globalThis.clicks += 1; } },
+            ];
+        }
+
+        // 供测试读取：当前注册表里残留的闭包数量与累计点击次数
+        globalThis.probe = () => ({
+            pending: Object.keys(globalThis.__ol_menu_registry || {}).length,
+            clicks: globalThis.clicks,
+        });
+    "#;
+    fs::write(plugin_dir.join("index.js"), code).unwrap();
+
+    let mut plugins = HashMap::new();
+    plugins.insert(
+        "menu".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "md:".to_string(),
+            name: "菜单释放测试".to_string(),
+            path: Some(plugin_dir),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+
+    let mgr = PluginManager::init(&plugins);
+
+    let probe = |mgr: &PluginManager| -> (i32, i32) {
+        mgr.plugins
+            .iter()
+            .find(|p| p.id == "menu")
+            .expect("插件应已加载")
+            .ctx
+            .with(|ctx| {
+                let f: rquickjs::Function = ctx.globals().get("probe").unwrap();
+                let value: rquickjs::Value = f.call(()).unwrap();
+                let obj = value.into_object().unwrap();
+                (
+                    obj.get::<_, i32>("pending").unwrap_or(-1),
+                    obj.get::<_, i32>("clicks").unwrap_or(-1),
+                )
+            })
+    };
+
+    // 请求菜单后注册表应持有 2 个闭包
+    let items = mgr.context_menu("menu", "row-1", "{}");
+    assert_eq!(items.len(), 2);
+    assert_eq!(probe(&mgr).0, 2, "打开菜单后应登记闭包");
+
+    // 关闭菜单（未选择动作）后应全部释放
+    mgr.menu_dismiss("menu");
+    assert_eq!(probe(&mgr).0, 0, "菜单关闭后不应残留闭包");
+    assert_eq!(probe(&mgr).1, 0, "未选择动作时不应执行任何闭包");
+
+    // 再次打开并执行其中一个动作：执行后该闭包被移除，dismiss 清空其余
+    let items = mgr.context_menu("menu", "row-1", "{}");
+    mgr.menu_select("menu", "row-1", "{}", &items[0].id);
+    assert_eq!(probe(&mgr).1, 1, "选中的闭包应执行一次");
+    mgr.menu_dismiss("menu");
+    assert_eq!(probe(&mgr).0, 0, "执行后关闭菜单应清空剩余闭包");
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

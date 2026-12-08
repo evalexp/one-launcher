@@ -732,6 +732,26 @@ impl PluginManager {
             }
         });
     }
+
+    /// 关闭菜单时释放该插件注册的闭包与条目引用。
+    ///
+    /// 注册表本来会在下一次 `on_rclick` 时清空；显式清理让闭包生命周期与菜单一致，
+    /// 用户右键一次后不再操作时也不会留下残影。
+    pub fn menu_dismiss(&self, plugin_id: &str) {
+        let Some(plugin) = self.plugins.iter().find(|p| p.id == plugin_id) else {
+            return;
+        };
+
+        let _guard = enter_plugin_context(&plugin.name);
+        plugin.ctx.with(|ctx| {
+            let _ = ctx.eval::<(), _>(
+                r#"
+                globalThis.__ol_menu_registry = Object.create(null);
+                delete globalThis.__ol_menu_item;
+                "#,
+            );
+        });
+    }
 }
 
 /// 把 payload 字符串解析成 JS 值：优先按 JSON 解析，失败则作为普通字符串
