@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Features
+- **通用 FFI 动态绑定**：`dynamic_library` 不再依赖硬编码的签名分支，改为在运行期通过 `libffi` 按任意 `params` / `returns` 组合构造调用，支持整数（i8~u64 / usize / isize）、浮点（f32 / f64）、`bool`、`void`、裸指针、UTF-16 字符串与输出缓冲区。插件作者可以自由声明任意 DLL 的任意导出符号，多库同时声明互不影响；不支持的参数类型在加载阶段直接报错。
+  - 符号声明必须与 DLL 真实签名一致，宿主不做任何针对具体 API 的推断。
+  - 声明了 `buffer` 参数的符号统一返回 `{ value, buffers }`，`value` 为真实返回值，`buffers` 为按声明顺序的各输出缓冲区文本；缓冲区容量可用符号级 `buffer_size` 覆盖（默认 512）。
+
 ## [v0.2.3] - 2026-12-08
 
 ### Performance

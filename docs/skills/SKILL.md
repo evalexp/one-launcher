@@ -75,15 +75,78 @@ export const metadata = {
   default_config: {           // object, 必需: 默认配置对象
     timeout: 5000,
   },
-  // (可选) 声明式 FFI 绑定
+  // (可选) 声明式 FFI 绑定，见 3.1.1
   dynamic_library: {
-    lib_path: "MyLib64.dll",
-    functions: [
-      { name: "MyNativeFunc", args: ["string", "i32"], returns: "bool" }
-    ]
+    mylib: {
+      path: "./MyLib64.dll",
+      symbols: [
+        { name: "MyNativeFunc", params: ["string", "i32"], returns: "bool" }
+      ]
+    }
   }
 };
 ```
+
+#### 3.1.1 声明式 FFI 绑定 (`dynamic_library`)
+
+宿主在插件加载阶段载入 DLL 并校验符号，运行期通过 `libffi` 按**任意** `params` / `returns` 组合动态调用，无需为每种签名单独适配。多个库可以同时声明，通过 `native.<库名>.<符号名>(...)` 访问：
+
+```javascript
+export const metadata = {
+  name: "Everything 全盘文件搜索",
+  prefix: "fs:",
+  dynamic_library: {
+    everything: {
+      path: "./Everything64.dll",     // 相对路径基于插件目录
+      symbols: [
+        { name: "Everything_SetMax", params: ["u32"], returns: "void" },
+        { name: "Everything_SetSearchW", params: ["string"], returns: "void" },
+        { name: "Everything_GetResultFullPathNameW", params: ["u32", "buffer", "u32"], returns: "u32" },
+      ],
+    },
+  },
+};
+
+export function on_setup() {
+  native.everything.Everything_SetSearchW("report");
+  native.everything.Everything_QueryW(true);
+  // buffer 参数无需传值；返回 { value, buffers }，buffers 为输出缓冲区文本
+  const { buffers: [path] } = native.everything.Everything_GetResultFullPathNameW(0);
+}
+```
+
+支持的类型：
+
+| 声明 | C 类型 | JS 侧 |
+| :--- | :--- | :--- |
+| `void` | `void` | `undefined` |
+| `bool` | `BOOL`（32 位整数） | `boolean` |
+| `i8` / `u8` / `i16` / `u16` / `i32` / `u32` / `i64` / `u64` | 对应宽度整数 | `number` |
+| `usize` / `isize` | `size_t` / `ssize_t` | `number` |
+| `f32` / `f64` | `float` / `double` | `number` |
+| `ptr` | 裸指针 | `number`（地址）或 `null` |
+| `string` | `const wchar_t*` | `string`（宿主转成以 NUL 结尾的 UTF-16） |
+| `buffer` | `wchar_t*` 输出缓冲区 | 无需传值 |
+
+`buffer` 的约定：
+
+- 宿主按 `buffer_size`（符号级可选字段，默认 512）分配 UTF-16 单元；紧随其后的整数参数在调用方未显式传入时自动填成缓冲区容量。
+- **声明了 `buffer` 参数的符号，调用返回 `{ value, buffers }`**：
+  - `value`：函数真实返回值，按 `returns` 转换；
+  - `buffers`：按参数声明顺序排列的输出缓冲区文本（遇 NUL 截断）。
+- `returns` 必须写 DLL 中真实的返回类型。`string` / `buffer` 不能作为返回类型——宿主无法安全地从裸指针推断长度，需要文本输出时请声明 `buffer` 参数并读取 `buffers`。
+
+```javascript
+// 真实签名: DWORD Everything_GetResultFullPathNameW(DWORD, LPWSTR, DWORD)
+const { value: written, buffers: [fullPath] } =
+  native.everything.Everything_GetResultFullPathNameW(0);
+```
+
+> [!IMPORTANT]
+> 符号声明必须与 DLL 导出的真实签名一一对应（参数类型、顺序、返回类型）。宿主不做任何针对具体 API 的推断或特例，声明错误会导致调用结果异常。
+
+> [!NOTE]
+> 调用约定固定为 `extern "C"`（Windows x64）。不支持的参数类型会在插件加载阶段直接报错，便于尽早发现声明笔误。
 
 ---
 

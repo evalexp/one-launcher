@@ -96,8 +96,9 @@ export function on_query(input) {
   const items = [];
 
   for (let i = 0; i < count; i++) {
-    // 自动通过原生缓冲区读取 UTF-16 完整绝对路径
-    const fullPath = native.Everything.Everything_GetResultFullPathNameW(i);
+    // 原生函数返回 { value, buffers }：buffers 按声明顺序给出输出缓冲区文本
+    const pathResult = native.Everything.Everything_GetResultFullPathNameW(i);
+    const fullPath = (pathResult && pathResult.buffers && pathResult.buffers[0]) || "";
     const isFolder = native.Everything.Everything_IsFolderResult(i);
     const fileName = fullPath.split("\\").pop();
 

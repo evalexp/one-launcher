@@ -20,3 +20,7 @@ $RECYCLE.BIN/
 # Debug plugin artifacts (memory dumps / stats)
 *.dmp
 plugins/debug/stats.jsonl
+
+# FFI 测试库构建产物
+tests/fixtures/ffi_lib/target/
+tests/fixtures/ffi_lib/Cargo.lock

@@ -558,3 +558,142 @@ fn test_debug_plugin_reports_metrics() {
     assert!(snapshot[0].title.contains("快照"));
     assert!(snapshot[0].subtitle.contains("QuickJS"));
 }
+
+/// 通用 FFI 绑定：任意 params/returns 组合都应能正确调用
+#[test]
+fn test_dynamic_library_arbitrary_signatures() {
+    let fixture =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ffi_lib");
+    let dll = fixture.join("target/debug/ffi_test_lib.dll");
+
+    // 测试前确保 fixture 已编译
+    if !dll.exists() {
+        let status = std::process::Command::new(env!("CARGO"))
+            .args(["build", "--manifest-path"])
+            .arg(fixture.join("Cargo.toml"))
+            .status()
+            .expect("构建 ffi_test_lib 失败");
+        assert!(status.success(), "构建 ffi_test_lib 返回非零");
+    }
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("one_launcher_ffi_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::copy(&dll, temp_dir.join("ffi_test_lib.dll")).unwrap();
+
+    let code = r#"
+        export const metadata = {
+            name: "FFI 签名测试",
+            prefix: "ffi:",
+            dynamic_library: {
+                testlib: {
+                    path: "./ffi_test_lib.dll",
+                    symbols: [
+                        { name: "add_i32", params: ["i32", "i32"], returns: "i32" },
+                        { name: "add_f64", params: ["f64", "f64"], returns: "f64" },
+                        { name: "mul_f32", params: ["f32", "f32"], returns: "f32" },
+                        { name: "echo_u16", params: ["u16"], returns: "u16" },
+                        { name: "echo_i8", params: ["i8"], returns: "i8" },
+                        { name: "no_args", params: [], returns: "u32" },
+                        { name: "bool_fn", params: ["bool"], returns: "bool" },
+                        { name: "void_fn", params: ["string"], returns: "void" },
+                        { name: "mix_args", params: ["i32", "f64", "i64"], returns: "i64" },
+                        { name: "many_args", params: ["u64", "u64", "u64", "u64", "u64", "u64"], returns: "u64" },
+                        { name: "write_wide", params: ["buffer", "u32"], returns: "u32" },
+                    ]
+                }
+            }
+        };
+
+        export function on_query(input) { return []; }
+        export function on_select(item) {}
+
+        export function on_setup() {
+            globalThis.probe = {
+                add: native.testlib.add_i32(3, 4),
+                sub: native.testlib.add_i32(-10, 4),
+                fadd: native.testlib.add_f64(1.5, 2.25),
+                fmul: native.testlib.mul_f32(1.5, 4.0),
+                u16: native.testlib.echo_u16(65535),
+                i8: native.testlib.echo_i8(-5),
+                noArgs: native.testlib.no_args(),
+                boolTrue: native.testlib.bool_fn(1),
+                boolFalse: native.testlib.bool_fn(0),
+                voidOk: native.testlib.void_fn("你好") === undefined,
+                mix: native.testlib.mix_args(1, 2.9, 10),
+                many: native.testlib.many_args(1, 2, 3, 4, 5, 6),
+                wide: native.testlib.write_wide(),
+            };
+        }
+    "#;
+    fs::write(temp_dir.join("index.js"), code).unwrap();
+
+    let mut plugins = HashMap::new();
+    plugins.insert(
+        "ffi".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "ffi:".to_string(),
+            name: "FFI 签名测试".to_string(),
+            path: Some(temp_dir.clone()),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+
+    let mgr = PluginManager::init(&plugins);
+    let plugin = mgr
+        .plugins
+        .iter()
+        .find(|p| p.id == "ffi")
+        .expect("FFI 测试插件应加载成功");
+
+    let probe = plugin.ctx.with(|ctx| {
+        let value: rquickjs::Value = ctx.eval("globalThis.probe").expect("应能读取探针对象");
+        let obj = value.into_object().expect("probe 应为对象");
+        let get_num = |key: &str| -> f64 { obj.get::<_, f64>(key).unwrap_or(f64::NAN) };
+        let get_bool = |key: &str| -> bool { obj.get::<_, bool>(key).unwrap_or(false) };
+        let get_obj = |key: &str| -> (f64, String) {
+            let inner = obj.get::<_, rquickjs::Object>(key).expect("应为返回对象");
+            let value = inner.get::<_, f64>("value").unwrap_or(f64::NAN);
+            let buffers = inner
+                .get::<_, rquickjs::Array>("buffers")
+                .expect("应包含 buffers");
+            let first = buffers.get::<String>(0).unwrap_or_default();
+            (value, first)
+        };
+        (
+            get_num("add"),
+            get_num("sub"),
+            get_num("fadd"),
+            get_num("fmul"),
+            get_num("u16"),
+            get_num("i8"),
+            get_num("noArgs"),
+            get_bool("boolTrue"),
+            get_bool("boolFalse"),
+            get_bool("voidOk"),
+            get_num("mix"),
+            get_num("many"),
+            get_obj("wide"),
+        )
+    });
+
+    assert_eq!(probe.0, 7.0, "i32 加法");
+    assert_eq!(probe.1, -6.0, "i32 负数");
+    assert_eq!(probe.2, 3.75, "f64 加法");
+    assert_eq!(probe.3, 6.0, "f32 乘法");
+    assert_eq!(probe.4, 65535.0, "u16 回传");
+    assert_eq!(probe.5, -5.0, "i8 回传");
+    assert_eq!(probe.6, 42.0, "无参调用");
+    assert!(probe.7, "bool(true)");
+    assert!(!probe.8, "bool(false)");
+    assert!(probe.9, "void 返回 undefined");
+    assert_eq!(probe.10, 13.0, "混合类型参数");
+    assert_eq!(probe.11, 21.0, "6 个参数（超出寄存器数量，走栈）");
+    assert_eq!(probe.12.0, 9.0, "buffer 符号返回真实 DWORD 长度");
+    assert_eq!(probe.12.1, "hello-ffi", "buffers[0] 为输出缓冲区文本");
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

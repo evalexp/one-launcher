@@ -31,6 +31,8 @@ rquickjs = "0.14.0"
 # 直接读取 QuickJS 运行时内存统计
 rquickjs-sys = "0.14.0"
 libloading = "0.9.0"
+# 运行时按任意签名调用动态库导出符号（插件 dynamic_library 绑定）
+libffi = "3"
 
 # 网络请求
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "default-tls", "socks"] }
