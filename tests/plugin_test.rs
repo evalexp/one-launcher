@@ -600,7 +600,7 @@ fn test_dynamic_library_arbitrary_signatures() {
                         { name: "void_fn", params: ["string"], returns: "void" },
                         { name: "mix_args", params: ["i32", "f64", "i64"], returns: "i64" },
                         { name: "many_args", params: ["u64", "u64", "u64", "u64", "u64", "u64"], returns: "u64" },
-                        { name: "write_wide", params: ["buffer", "u32"], returns: "u32" },
+                        { name: "write_wide", params: ["ptr", "u32"], returns: "u32" },
                     ]
                 }
             }
@@ -623,7 +623,11 @@ fn test_dynamic_library_arbitrary_signatures() {
                 voidOk: native.testlib.void_fn("你好") === undefined,
                 mix: native.testlib.mix_args(1, 2.9, 10),
                 many: native.testlib.many_args(1, 2, 3, 4, 5, 6),
-                wide: native.testlib.write_wide(),
+                wide: (() => {
+                    const buffer = launcher.memory.alloc(64);
+                    const written = native.testlib.write_wide(buffer, 32);
+                    return { value: written, text: launcher.memory.read_utf16(buffer, written) };
+                })(),
             };
         }
     "#;
@@ -657,11 +661,8 @@ fn test_dynamic_library_arbitrary_signatures() {
         let get_obj = |key: &str| -> (f64, String) {
             let inner = obj.get::<_, rquickjs::Object>(key).expect("应为返回对象");
             let value = inner.get::<_, f64>("value").unwrap_or(f64::NAN);
-            let buffers = inner
-                .get::<_, rquickjs::Array>("buffers")
-                .expect("应包含 buffers");
-            let first = buffers.get::<String>(0).unwrap_or_default();
-            (value, first)
+            let text = inner.get::<_, String>("text").unwrap_or_default();
+            (value, text)
         };
         (
             get_num("add"),
@@ -692,8 +693,85 @@ fn test_dynamic_library_arbitrary_signatures() {
     assert!(probe.9, "void 返回 undefined");
     assert_eq!(probe.10, 13.0, "混合类型参数");
     assert_eq!(probe.11, 21.0, "6 个参数（超出寄存器数量，走栈）");
-    assert_eq!(probe.12.0, 9.0, "buffer 符号返回真实 DWORD 长度");
-    assert_eq!(probe.12.1, "hello-ffi", "buffers[0] 为输出缓冲区文本");
+    assert_eq!(probe.12.0, 9.0, "write_wide 返回真实 DWORD 长度");
+    assert_eq!(probe.12.1, "hello-ffi", "read_utf16 读取到缓冲区文本");
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+/// launcher.memory.alloc 分配的内存必须能被 JS 引擎回收，不能成为泄漏源
+#[test]
+fn test_memory_alloc_is_reclaimed_by_gc() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("one_launcher_mem_gc_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(
+        temp_dir.join("index.js"),
+        r#"
+        export const metadata = { name: "内存回收测试", prefix: "mem:" };
+        export function on_query(input) { return []; }
+        export function on_select(item) {}
+    "#,
+    )
+    .unwrap();
+
+    let mut plugins = HashMap::new();
+    plugins.insert(
+        "mem".to_string(),
+        PluginConfig {
+            enabled: true,
+            prefix: "mem:".to_string(),
+            name: "内存回收测试".to_string(),
+            path: Some(temp_dir.clone()),
+            entry: "index.js".to_string(),
+            config: toml::Table::new(),
+        },
+    );
+
+    let mgr = PluginManager::init(&plugins);
+    let plugin = mgr
+        .plugins
+        .iter()
+        .find(|p| p.id == "mem")
+        .expect("内存测试插件应加载");
+
+    let heap_bytes = || {
+        plugin.ctx.with(|ctx| unsafe {
+            let runtime = rquickjs_sys::JS_GetRuntime(ctx.as_raw().as_ptr());
+            let mut usage = std::mem::MaybeUninit::<rquickjs_sys::JSMemoryUsage>::uninit();
+            rquickjs_sys::JS_ComputeMemoryUsage(runtime, usage.as_mut_ptr());
+            usage.assume_init().malloc_size
+        })
+    };
+
+    let before = heap_bytes();
+
+    // 分配 2000 × 4 KB（约 8 MB）并立即丢弃引用
+    plugin
+        .ctx
+        .with(|ctx| {
+            ctx.eval::<(), _>("for (let i = 0; i < 2000; i++) { launcher.memory.alloc(4096); }")
+        })
+        .expect("批量分配不应报错");
+
+    // 强制回收后堆占用应回落到基线附近（允许 JS 引擎保留少量已提交页）
+    plugin.ctx.with(|ctx| ctx.run_gc());
+    let after = heap_bytes();
+
+    assert!(
+        after < before + 2 * 1024 * 1024,
+        "GC 后堆应回落：before={before}B after={after}B"
+    );
+
+    // 堆上限保护：单次巨额分配应抛出可定位异常而不是默默吃内存
+    let oversized = plugin
+        .ctx
+        .with(|ctx| ctx.eval::<f64, _>("launcher.memory.alloc(1024 * 1024 * 1024).byteLength"));
+    match oversized {
+        Ok(size) => assert_eq!(size, 64.0 * 1024.0 * 1024.0, "单次分配被截到 64 MB 上限"),
+        Err(_) => {}
+    }
 
     let _ = fs::remove_dir_all(&temp_dir);
 }

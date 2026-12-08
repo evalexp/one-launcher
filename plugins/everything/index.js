@@ -14,7 +14,7 @@ export const metadata = {
         { name: "Everything_SetSearchW", params: ["string"], returns: "void" },
         { name: "Everything_QueryW", params: ["bool"], returns: "bool" },
         { name: "Everything_GetNumResults", params: [], returns: "u32" },
-        { name: "Everything_GetResultFullPathNameW", params: ["u32", "buffer", "u32"], returns: "u32" },
+        { name: "Everything_GetResultFullPathNameW", params: ["u32", "ptr", "u32"], returns: "u32" },
         { name: "Everything_IsFolderResult", params: ["u32"], returns: "bool" },
         { name: "Everything_GetLastError", params: [], returns: "u32" },
       ]
@@ -95,10 +95,18 @@ export function on_query(input) {
   const count = Math.min(total, hardCap);
   const items = [];
 
+  // 复用同一块缓冲区：避免在循环里反复分配（GC 不及时会显著抬高堆占用）
+  const pathCapacity = 512;
+  const pathBuffer = launcher.memory.alloc(pathCapacity * 2);
+
   for (let i = 0; i < count; i++) {
-    // 原生函数返回 { value, buffers }：buffers 按声明顺序给出输出缓冲区文本
-    const pathResult = native.Everything.Everything_GetResultFullPathNameW(i);
-    const fullPath = (pathResult && pathResult.buffers && pathResult.buffers[0]) || "";
+    // 原生函数把完整路径写入缓冲区，返回写入的字符数
+    const written = native.Everything.Everything_GetResultFullPathNameW(
+      i,
+      pathBuffer,
+      pathCapacity
+    );
+    const fullPath = launcher.memory.read_utf16(pathBuffer, written);
     const isFolder = native.Everything.Everything_IsFolderResult(i);
     const fileName = fullPath.split("\\").pop();
 

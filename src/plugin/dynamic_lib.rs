@@ -13,19 +13,14 @@ use std::sync::Arc;
 
 use libffi::middle::{Arg, Cif, CodePtr, Type};
 use rquickjs::function::Rest;
-use rquickjs::{Ctx, Function, Object, Value};
+use rquickjs::{Ctx, FromJs, Function, Object, Value};
 use tracing::{info, warn};
-
-/// 输出缓冲区的默认容量（UTF-16 单元数），可用符号级 `buffer_size` 覆盖
-const DEFAULT_BUFFER_SIZE: usize = 512;
 
 /// 单个导出符号的解析结果
 struct SymbolSpec {
     name: String,
     params: Vec<FfiKind>,
     returns: FfiKind,
-    /// `buffer` 参数的容量（UTF-16 单元数）
-    buffer_size: usize,
 }
 
 pub struct LoadedDynamicLibraries {
@@ -54,8 +49,6 @@ enum FfiKind {
     Ptr,
     /// 入参字符串：宿主转成以 NUL 结尾的 UTF-16 并传指针
     Str,
-    /// 输出缓冲区：宿主分配 UTF-16 缓冲，调用后按 NUL 截断返回字符串
-    Buffer,
 }
 
 impl FfiKind {
@@ -77,7 +70,6 @@ impl FfiKind {
             "f64" | "double" => Self::F64,
             "ptr" | "pointer" | "handle" => Self::Ptr,
             "string" | "str" | "lpcwstr" | "wstr" => Self::Str,
-            "buffer" | "out" | "out_buffer" => Self::Buffer,
             _ => return None,
         })
     }
@@ -99,7 +91,7 @@ impl FfiKind {
             Self::Isize => Type::isize(),
             Self::F32 => Type::f32(),
             Self::F64 => Type::f64(),
-            Self::Ptr | Self::Str | Self::Buffer => Type::pointer(),
+            Self::Ptr | Self::Str => Type::pointer(),
         }
     }
 }
@@ -146,12 +138,12 @@ impl CValue {
     }
 }
 
-fn js_to_cvalue(
-    ctx: &Ctx<'_>,
+fn js_to_cvalue<'js>(
+    ctx: &Ctx<'js>,
     kind: FfiKind,
-    value: Option<&Value<'_>>,
+    value: Option<&Value<'js>>,
 ) -> rquickjs::Result<CValue> {
-    let int64 = |value: Option<&Value<'_>>| -> i64 {
+    let int64 = |value: Option<&Value<'js>>| -> i64 {
         value
             .and_then(|v| v.as_number())
             .map(|n| n as i64)
@@ -178,7 +170,25 @@ fn js_to_cvalue(
                 .unwrap_or(0.0),
         ),
         FfiKind::F64 => CValue::F64(value.and_then(|v| v.as_number()).unwrap_or(0.0)),
-        FfiKind::Ptr => CValue::Ptr(int64(value) as usize as *const c_void),
+        FfiKind::Ptr => {
+            // 指针参数接受：地址数值、ArrayBuffer（取底层数据指针）或 null
+            let address = match value {
+                Some(v) => {
+                    if let Ok(buffer) = rquickjs::ArrayBuffer::from_js(ctx, v.clone()) {
+                        buffer
+                            .as_raw()
+                            .map(|raw| raw.as_ptr() as *const u8 as usize)
+                            .unwrap_or(0)
+                    } else if v.is_null() || v.is_undefined() {
+                        0
+                    } else {
+                        v.as_number().map(|n| n as usize).unwrap_or(0)
+                    }
+                }
+                None => 0,
+            };
+            CValue::Ptr(address as *const c_void)
+        }
         FfiKind::Str => {
             let text = value
                 .and_then(|v| v.as_string())
@@ -188,27 +198,12 @@ fn js_to_cvalue(
             wide.push(0);
             CValue::Wide(wide)
         }
-        FfiKind::Buffer => {
-            // 输出缓冲由宿主分配，调用方无需传值
-            let _ = ctx;
-            CValue::Wide(vec![0u16; DEFAULT_BUFFER_SIZE])
-        }
         FfiKind::Void => CValue::I32(0),
     })
 }
 
-fn read_wide(buf: &[u16]) -> String {
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..end])
-}
-
 /// 把调用结果转换为 JS 值
-fn cvalue_to_js<'js>(
-    ctx: &Ctx<'js>,
-    kind: FfiKind,
-    raw: u64,
-    wide: Option<&[u16]>,
-) -> rquickjs::Result<Value<'js>> {
+fn cvalue_to_js<'js>(ctx: &Ctx<'js>, kind: FfiKind, raw: u64) -> rquickjs::Result<Value<'js>> {
     Ok(match kind {
         FfiKind::Void => Value::new_undefined(ctx.clone()),
         FfiKind::Bool => Value::new_bool(ctx.clone(), raw as i32 != 0),
@@ -222,13 +217,8 @@ fn cvalue_to_js<'js>(
         FfiKind::U32 => Value::new_float(ctx.clone(), raw as u32 as f64),
         FfiKind::I64 | FfiKind::Isize => Value::new_float(ctx.clone(), raw as i64 as f64),
         FfiKind::U64 | FfiKind::Usize | FfiKind::Ptr => Value::new_float(ctx.clone(), raw as f64),
-        FfiKind::Str | FfiKind::Buffer => match wide {
-            Some(buf) => {
-                let text = read_wide(buf);
-                Value::from_string(rquickjs::String::from_str(ctx.clone(), &text)?)
-            }
-            None => Value::new_undefined(ctx.clone()),
-        },
+        // 加载阶段已禁止 string 作为返回类型
+        FfiKind::Str => Value::new_undefined(ctx.clone()),
     })
 }
 
@@ -321,26 +311,18 @@ pub fn bind_dynamic_libraries<'js>(
 
             let return_kind = FfiKind::parse(&returns)
                 .ok_or_else(|| format!("符号 {} 的返回类型 '{}' 不受支持", sym_name, returns))?;
-            if matches!(return_kind, FfiKind::Buffer | FfiKind::Str) {
+            if return_kind == FfiKind::Str {
                 return Err(format!(
-                    "符号 {} 不能以 buffer/string 作为返回类型：请声明真实的 returns 类型，\
-                     需要文本输出时在参数中声明 buffer，并从返回值的 buffers 中读取",
+                    "符号 {} 不能以 string 作为返回类型：请声明真实返回类型，\
+                     需要文本输出时用 launcher.memory.alloc 传入缓冲区，再用 read_utf16 读取",
                     sym_name
                 ));
             }
-
-            let buffer_size: usize = sym_obj
-                .get::<_, u32>("buffer_size")
-                .ok()
-                .filter(|size| *size > 0)
-                .map(|size| size as usize)
-                .unwrap_or(DEFAULT_BUFFER_SIZE);
 
             let spec = Arc::new(SymbolSpec {
                 name: sym_name.clone(),
                 params: param_kinds,
                 returns: return_kind,
-                buffer_size,
             });
 
             // 加载期 Fail-Fast：符号必须存在
@@ -367,41 +349,16 @@ pub fn bind_dynamic_libraries<'js>(
             let func = Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'js>, rest: Rest<Value<'js>>| -> rquickjs::Result<Value<'js>> {
-                    // 按声明顺序消费 JS 参数：buffer 由宿主分配且不占位；
-                    // 紧随 buffer 的整数参数在缺省时填成缓冲区长度。
+                    // 按声明顺序消费 JS 参数，缺失的参数使用类型零值
                     let mut values: Vec<CValue> = Vec::with_capacity(spec.params.len());
                     let mut next_js = 0usize;
 
-                    for (index, kind) in spec.params.iter().enumerate() {
-                        match kind {
-                            FfiKind::Buffer => {
-                                values.push(CValue::Wide(vec![0u16; spec.buffer_size]));
-                            }
-                            _ => {
-                                let provided = rest.0.get(next_js);
-                                if provided.is_some() {
-                                    next_js += 1;
-                                    values.push(js_to_cvalue(&ctx, *kind, provided)?);
-                                } else if *kind == FfiKind::U32
-                                    || *kind == FfiKind::Usize
-                                    || *kind == FfiKind::I32
-                                {
-                                    // buffer 之后的长度参数：缺省填缓冲区容量
-                                    let follows_buffer = index
-                                        .checked_sub(1)
-                                        .map(|prev| spec.params[prev] == FfiKind::Buffer)
-                                        .unwrap_or(false);
-                                    if follows_buffer {
-                                        values
-                                            .push(cvalue_from_u64(*kind, spec.buffer_size as u64));
-                                    } else {
-                                        values.push(js_to_cvalue(&ctx, *kind, None)?);
-                                    }
-                                } else {
-                                    values.push(js_to_cvalue(&ctx, *kind, None)?);
-                                }
-                            }
+                    for kind in spec.params.iter() {
+                        let provided = rest.0.get(next_js);
+                        if provided.is_some() {
+                            next_js += 1;
                         }
+                        values.push(js_to_cvalue(&ctx, *kind, provided)?);
                     }
 
                     let args: Vec<Arg> = values
@@ -419,39 +376,7 @@ pub fn bind_dynamic_libraries<'js>(
                         info!("FFI 调用 {} -> 返回类型 {:?}", name_for_log, spec.returns);
                     }
 
-                    // 声明了 buffer 参数时，统一返回 { value, buffers }：
-                    // value 是函数真实返回值（按 returns 转换），buffers 按声明顺序
-                    // 给出各输出缓冲区解码后的文本。这样声明与 DLL 签名一一对应，
-                    // 宿主不需要任何针对具体 API 的隐式规则。
-                    let buffer_count = spec
-                        .params
-                        .iter()
-                        .filter(|kind| **kind == FfiKind::Buffer)
-                        .count();
-
-                    if buffer_count > 0 {
-                        let object = Object::new(ctx.clone())?;
-                        object.set("value", cvalue_to_js(&ctx, spec.returns, raw, None)?)?;
-
-                        let buffers = rquickjs::Array::new(ctx.clone())?;
-                        let mut slot = 0usize;
-                        for (index, kind) in spec.params.iter().enumerate() {
-                            if *kind != FfiKind::Buffer {
-                                continue;
-                            }
-                            if let Some(CValue::Wide(buf)) = values.get(index) {
-                                let text = read_wide(buf);
-                                buffers
-                                    .set(slot, rquickjs::String::from_str(ctx.clone(), &text)?)?;
-                                slot += 1;
-                            }
-                        }
-                        object.set("buffers", buffers)?;
-
-                        return Ok(object.into_value());
-                    }
-
-                    cvalue_to_js(&ctx, spec.returns, raw, None)
+                    cvalue_to_js(&ctx, spec.returns, raw)
                 },
             )
             .map_err(|e| format!("注入符号 {} 失败: {}", sym_name, e))?;
@@ -472,13 +397,4 @@ pub fn bind_dynamic_libraries<'js>(
 
     info!("动态库加载成功");
     Ok(LoadedDynamicLibraries { _libs: loaded_libs })
-}
-
-fn cvalue_from_u64(kind: FfiKind, value: u64) -> CValue {
-    match kind {
-        FfiKind::U32 => CValue::U32(value as u32),
-        FfiKind::I32 => CValue::I32(value as i32),
-        FfiKind::Usize => CValue::Usize(value as usize),
-        _ => CValue::U64(value),
-    }
 }

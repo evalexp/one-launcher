@@ -101,7 +101,7 @@ export const metadata = {
       symbols: [
         { name: "Everything_SetMax", params: ["u32"], returns: "void" },
         { name: "Everything_SetSearchW", params: ["string"], returns: "void" },
-        { name: "Everything_GetResultFullPathNameW", params: ["u32", "buffer", "u32"], returns: "u32" },
+        { name: "Everything_GetResultFullPathNameW", params: ["u32", "ptr", "u32"], returns: "u32" },
       ],
     },
   },
@@ -110,8 +110,9 @@ export const metadata = {
 export function on_setup() {
   native.everything.Everything_SetSearchW("report");
   native.everything.Everything_QueryW(true);
-  // buffer 参数无需传值；返回 { value, buffers }，buffers 为输出缓冲区文本
-  const { buffers: [path] } = native.everything.Everything_GetResultFullPathNameW(0);
+  const buffer = launcher.memory.alloc(512 * 2);
+  const written = native.everything.Everything_GetResultFullPathNameW(0, buffer, 512);
+  const path = launcher.memory.read_utf16(buffer, written);
 }
 ```
 
@@ -124,23 +125,30 @@ export function on_setup() {
 | `i8` / `u8` / `i16` / `u16` / `i32` / `u32` / `i64` / `u64` | 对应宽度整数 | `number` |
 | `usize` / `isize` | `size_t` / `ssize_t` | `number` |
 | `f32` / `f64` | `float` / `double` | `number` |
-| `ptr` | 裸指针 | `number`（地址）或 `null` |
+| `ptr` | 裸指针 | `number`（地址）、`ArrayBuffer` 或 `null` |
 | `string` | `const wchar_t*` | `string`（宿主转成以 NUL 结尾的 UTF-16） |
-| `buffer` | `wchar_t*` 输出缓冲区 | 无需传值 |
 
-`buffer` 的约定：
-
-- 宿主按 `buffer_size`（符号级可选字段，默认 512）分配 UTF-16 单元；紧随其后的整数参数在调用方未显式传入时自动填成缓冲区容量。
-- **声明了 `buffer` 参数的符号，调用返回 `{ value, buffers }`**：
-  - `value`：函数真实返回值，按 `returns` 转换；
-  - `buffers`：按参数声明顺序排列的输出缓冲区文本（遇 NUL 截断）。
-- `returns` 必须写 DLL 中真实的返回类型。`string` / `buffer` 不能作为返回类型——宿主无法安全地从裸指针推断长度，需要文本输出时请声明 `buffer` 参数并读取 `buffers`。
+需要文本或二进制输出时，用 `launcher.memory` 分配缓冲区，把 `ArrayBuffer` 当作普通 `ptr` 参数传进去，调用后读取：
 
 ```javascript
 // 真实签名: DWORD Everything_GetResultFullPathNameW(DWORD, LPWSTR, DWORD)
-const { value: written, buffers: [fullPath] } =
-  native.everything.Everything_GetResultFullPathNameW(0);
+const buffer = launcher.memory.alloc(512 * 2);   // 512 个 UTF-16 单元（字节数）
+const written = native.everything.Everything_GetResultFullPathNameW(0, buffer, 512);
+const fullPath = launcher.memory.read_utf16(buffer, written);
 ```
+
+`launcher.memory` API：
+
+| 方法 | 说明 |
+| :--- | :--- |
+| `alloc(byteLength)` | 分配一块 `ArrayBuffer`，单次上限 64 MB |
+| `read_utf16(buffer, charCount?)` | 按 UTF-16LE 解码，遇 NUL 或达到 `charCount` 截断 |
+
+> [!WARNING]
+> 缓冲区由 JS 引擎管理：不保留引用即会被 GC 回收。**在循环里请复用同一块缓冲区**，不要每条结果都 `alloc` 一次——GC 不及时会显著抬高堆占用。单个插件 Context 的堆上限为 256 MB，超限时 `alloc` 会直接抛错。
+
+> [!IMPORTANT]
+> `returns` 必须写 DLL 中的真实返回类型；`string` / `buffer` 不能作为返回类型，宿主无法从裸指针推断长度。
 
 > [!IMPORTANT]
 > 符号声明必须与 DLL 导出的真实签名一一对应（参数类型、顺序、返回类型）。宿主不做任何针对具体 API 的推断或特例，声明错误会导致调用结果异常。
@@ -365,6 +373,7 @@ export function on_menu_select(item, actionId) {
 | **原生进度条**| `launcher.progress` | `create()`, `show()`, `update()`, `close()` | 独立 UI 消息线程与 GDI 双缓冲原生 Win32 进度条（支持面向对象与单例） |
 | **系统剪贴板**| `launcher.clipboard` | `write_text(str)`, `write(str)` | 系统剪贴板内容写入与同步 |
 | **控制台日志**| `console` | `log`, `info`, `warn`, `error` | 自动绑定插件名称前缀（如 `-[插件名]`），并入 Rust `tracing` 引擎 |
+| **内存工具**| `launcher.memory` | `alloc()`, `read_utf16()` | 为原生函数分配输出缓冲区，并按 UTF-16 解码 |
 | **调试诊断**| `launcher.debug` | `memory()`, `handles()`, `threads()`, `runtime()`, `snapshot()`, `dump()`, `export()`, `set_output()`, `get_output()` | 进程内存/句柄/线程与 QuickJS 运行时统计，minidump 导出与 JSONL 记录；全部为主动调用 |
 
 ### 4.1 图标注册 (`launcher.cache_icon`)

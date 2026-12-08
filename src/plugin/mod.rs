@@ -4,6 +4,7 @@ pub mod host_debug;
 pub mod host_env;
 pub mod host_fs;
 pub mod host_http;
+pub mod host_memory;
 pub mod host_process;
 pub mod host_progress;
 pub mod host_vm;
@@ -140,6 +141,9 @@ pub fn setup_shared_launcher_apis<'js>(
 
     // 注册应用生命周期与配置管理能力 (launcher.app)
     let _ = host_app::register_app(ctx, &launcher, hwnd, config_path);
+
+    // 注册内存工具 (launcher.memory)：为原生函数分配输出缓冲区
+    let _ = host_memory::register_memory(ctx, &launcher);
 
     // 注册调试能力 (launcher.debug)：内存/句柄/线程/运行时统计与 minidump 导出
     if let Ok(debug_obj) = Object::new(ctx.clone()) {
