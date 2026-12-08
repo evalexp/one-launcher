@@ -25,6 +25,7 @@ Windows 原生启动器：GPUI-Kit 渲染的现代界面 + QuickJS 插件体系�
 - **Tab 补全**：选中插件条目后按 `Tab`，输入框补全为 `<prefix> <id>` 并立即重新查询。
 - **插件右键菜单**：插件可实现可选的 `on_rclick` 提供条目级上下文菜单，未实现的插件完全兼容。
 - **插件体系**：内嵌 QuickJS 引擎，支持 JavaScript 插件与声明式 Native C DLL 动态链接绑定；每个插件运行在独立 Context 中。
+- **通用原生绑定**：`dynamic_library` 按插件声明的真实签名（整数/浮点/布尔/指针/UTF-16 字符串/`ArrayBuffer`）在运行期通过 `libffi` 构造调用，任意 DLL、任意导出符号均可直接使用；输出缓冲区由 `launcher.memory.alloc` 分配、JS GC 回收。
 - **调试诊断**：插件可调用 `launcher.debug` 读取内存/句柄/线程/QuickJS 运行时指标，并按需导出 minidump 或 JSONL 快照（`dbg:` 插件开箱可用）。
 - **配置驱动**：基于 `config.toml`，支持托盘重载；配置文件带 `config_version`，升级时就地补齐新增项并保留用户内容，损坏时自动备份重建。
 

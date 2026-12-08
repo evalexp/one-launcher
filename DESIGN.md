@@ -82,7 +82,7 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
    - **共享 API 网关 (`launcher`)**：`launcher` 作为纯净的程序能力接口接入点（API Gateway），绑定至共享 Rust 核心，提供文件操作、网络请求、进程与提权命令、剪贴板、系统管理及图标缓存能力。`launcher` 不包含任何插件私有状态或私有 `config`。
    - **插件私有上下文 (`self`)**：每个插件在初始化阶段在 QuickJS Runtime 内获得专属独立的 `Context`。在此 Context 中注入专属于该插件的 `self` 对象，提供 `self.get_config()`、`self.config`、`self.id`、`self.name`、`self.prefix`、`self.dir` 与 `self.path`。全局变量严格限定为 `launcher` 与 `self`（以及宿主 `console`），各插件的全局变量与模块状态物理隔离。
 2. **生命周期规范**：
-   - `metadata`: 声明插件名、前缀（`prefix`）、默认配置（`default_config`）与动态库 FFI 声明。
+   - `metadata`: 声明插件名、前缀（`prefix`）、默认配置（`default_config`）与动态库 FFI 声明（`dynamic_library`，逐符号给出与 DLL 一致的 `params` / `returns`）。
    - `on_setup()`: **无参调用**，插件首次加载时执行一次。图标通过 `launcher.cache_icon(...)` 注册。
    - `on_query(input)`: 同步响应，剥离前缀匹配过滤，返回包含 `id`, `title`, `subtitle`, `icon`, `badge`, `payload` 的 `SearchResultItem` 数组。
    - `on_select(item)`: 确认触发动作，执行网络、文件或系统管理。
@@ -103,6 +103,11 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 7. **隔离沙箱与动态模块评估**：
    - 宿主提供 `launcher.create_context()` 创建全新独立 QuickJS 隔离虚拟机。
    - 宿主提供 `launcher.eval_module()`，以原生 ES Module 规范直接评估第三方脚本，安全提取 `metadata` 与导出列表。
+8. **通用原生绑定 (`src/plugin/dynamic_lib.rs`)**：
+   - 插件在 `metadata.dynamic_library` 中按库名声明 `path` 与 `symbols`，每个符号给出与 DLL 完全一致的 `params` / `returns`；加载阶段解析全部类型并校验符号存在性，任何不支持的类型或缺失的导出都在插件加载时直接报错（fail-fast），不做运行期猜测。
+   - 调用在运行期由 `libffi` 按声明动态构造 `Cif`，支持整数（i8~u64 / usize / isize）、浮点（f32 / f64）、`bool`（Win32 `BOOL`）、`void`、裸指针与 UTF-16 字符串，任意参数组合与栈传参均无需特例代码。返回值严格由 `returns` 决定，`string` / `buffer` 不可作为返回类型——裸指针没有长度信息，宿主无法安全读取。
+   - 输出缓冲区归插件所有：`launcher.memory.alloc(byteLength)` 返回 `ArrayBuffer`，插件把它作为普通 `ptr` 参数传入原生函数，再用 `read_utf16(buffer, charCount?)` 解码。宿主不定义任何「输出参数」语义，因而对任意第三方 API 都成立。
+   - 内存回收依赖 JS 引擎：`ArrayBuffer` 的底层缓冲随 GC 释放，插件在热循环中应复用同一块缓冲区。另设单次分配上限（64 MB）与插件堆上限（256 MB），超限抛出可定位异常，避免失控增长变成难以排查的内存占用。
 
 ### 3.2 命令行调试与隔离诊断系统 (`src/cli/`)
 专用于终端调试与验证插件逻辑，无需打开 GUI 界面：
@@ -205,6 +210,12 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 ---
 
 ## 6. 版本更新记录
+
+### v0.3.0
+- **通用 FFI 动态绑定**：`dynamic_library` 移除按签名硬编码的分支，改为运行期用 `libffi` 按插件声明构造调用，任意 DLL / 任意导出符号均可绑定；类型覆盖整数、浮点、`bool`、`void`、裸指针与 UTF-16 字符串，支持任意参数组合与栈传参。类型与符号在加载阶段校验，失败即报错。
+- **`launcher.memory`**：新增 `alloc(byteLength)` / `read_utf16(buffer, charCount?)`。原生函数需要输出缓冲区时，插件自行分配 `ArrayBuffer` 并以普通 `ptr` 参数传入，宿主不再为「输出参数」定义特殊语义；缓冲区由 JS GC 回收，并有 64 MB 单次分配与 256 MB 插件堆上限兜底。
+- **Everything 插件**：查询前用 `Everything_SetMax` 限制 SDK 结果集，宽泛查询的进程峰值从约 200 MB 降到 4 MB 以内；路径读取改为复用单块缓冲区 + `read_utf16` 解码。
+- **测试基建**：新增 `tests/fixtures/ffi_lib` 测试 DLL，覆盖整数/浮点/布尔/零参/混合参数/六参数栈传参/字符串输出缓冲，配合 `test_dynamic_library_arbitrary_signatures` 与 GC 回收测试。
 
 ### v0.2.3
 - **插件右键菜单**：新增可选生命周期 `on_rclick(item)` 与 `on_menu_select(item, actionId)`。菜单项的闭包由插件 Context 内的注册表持有，宿主只传 `id` 回查执行，避免跨 FFI 持久化 JS 函数；菜单关闭（点外部/Esc/隐藏/执行后）立即释放本次登记的闭包。未实现 `on_rclick` 的旧插件完全兼容。

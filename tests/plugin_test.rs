@@ -768,9 +768,8 @@ fn test_memory_alloc_is_reclaimed_by_gc() {
     let oversized = plugin
         .ctx
         .with(|ctx| ctx.eval::<f64, _>("launcher.memory.alloc(1024 * 1024 * 1024).byteLength"));
-    match oversized {
-        Ok(size) => assert_eq!(size, 64.0 * 1024.0 * 1024.0, "单次分配被截到 64 MB 上限"),
-        Err(_) => {}
+    if let Ok(size) = oversized {
+        assert_eq!(size, 64.0 * 1024.0 * 1024.0, "单次分配被截到 64 MB 上限");
     }
 
     let _ = fs::remove_dir_all(&temp_dir);
