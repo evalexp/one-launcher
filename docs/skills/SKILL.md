@@ -11,7 +11,7 @@ description: Specification and standard guide for creating, maintaining, and tes
 
 ## 1. 核心架构与设计原则
 
-OneLauncher 是基于 Rust + GPUI-Kit（D3D11）+ QuickJS 打造的原生启动器。Release 构建实测：可执行文件约 18.7 MB（预算 < 40 MB），私有工作集约 22.9 MB（预算 < 50 MB），全局呼出延迟约 15 ms。
+OneLauncher 是基于 Rust + GPUI-Kit（D3D11）+ QuickJS 打造的原生启动器。Release 构建实测：可执行文件约 18.8 MB（预算 < 40 MB），私有工作集约 22.9 MB（预算 < 50 MB），全局呼出延迟约 15 ms。
 
 - **运行环境**：内嵌 **QuickJS ES2020** 引擎，支持标准 ES 模块（`export` / `import`）。
 - **线程隔离**：所有插件生命周期（`on_setup`、`on_query`、`on_select`、`on_rclick`、`on_menu_select` 及 FFI 调用）均在**后台专用 Worker 线程**中串行执行，绝不阻塞 UI 渲染与用户输入。

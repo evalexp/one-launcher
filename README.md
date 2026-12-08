@@ -6,7 +6,7 @@ Windows 原生启动器：GPUI-Kit 渲染的现代界面 + QuickJS 插件体系�
 
 | 指标 | 实测值 |
 | :--- | :--- |
-| 可执行文件体积 | 18.7 MB（Release，含图标与版本资源） |
+| 可执行文件体积 | 18.8 MB（Release，含图标与版本资源） |
 | 常驻内存 | 22.9 MB 私有工作集（总工作集 73.7 MB，含 GPU 纹理） |
 | 全局呼出延迟 | 15.5 ms 中位数 |
 | 图标就绪 | 单图标约 20 ms（后台线程），启动后自动预热 |
@@ -21,7 +21,11 @@ Windows 原生启动器：GPUI-Kit 渲染的现代界面 + QuickJS 插件体系�
 - **后台启动**：应用启动委托独立线程并经 Explorer COM（`IShellDispatch2`）创建进程，失败降级 `ShellExecuteExW`；确认后 UI 立即隐藏，COM 异常被隔离。
 - **异步图标**：图标提取在后台 Worker 完成，渲染线程只读缓存；缓存按尺寸分档并带 LRU 上限，高 DPI 下按需取更大尺寸。
 - **开机自启动**：`[general] auto_start` 写入当前用户 Run 注册表项，可在「任务管理器 → 启动」中查看与禁用。
+- **窗口拖动**：顶部空白条与底部状态栏均可拖动窗口（系统移动循环，支持 Aero Snap）；`[general] remember_position` 控制唤出时居中还是沿用上次拖动位置。
+- **Tab 补全**：选中插件条目后按 `Tab`，输入框补全为 `<prefix> <id>` 并立即重新查询。
+- **插件右键菜单**：插件可实现可选的 `on_rclick` 提供条目级上下文菜单，未实现的插件完全兼容。
 - **插件体系**：内嵌 QuickJS 引擎，支持 JavaScript 插件与声明式 Native C DLL 动态链接绑定；每个插件运行在独立 Context 中。
+- **调试诊断**：插件可调用 `launcher.debug` 读取内存/句柄/线程/QuickJS 运行时指标，并按需导出 minidump 或 JSONL 快照（`dbg:` 插件开箱可用）。
 - **配置驱动**：基于 `config.toml`，支持托盘重载；配置文件带 `config_version`，升级时就地补齐新增项并保留用户内容，损坏时自动备份重建。
 
 ## 快速开始
