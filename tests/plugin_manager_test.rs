@@ -12,6 +12,9 @@ fn test_plugin_manager_queries_and_uninstall() {
     let temp_dir = std::env::temp_dir().join("one_launcher_pm_test");
     let _ = fs::create_dir_all(&temp_dir);
     let mock_config = temp_dir.join("config.toml");
+    // 插件以「配置文件同级 plugins/」为安装基目录，隔离到各自的临时目录，
+    // 否则并行测试会把产物写进仓库 plugins/ 并互相干扰
+    let _ = fs::create_dir_all(temp_dir.join("plugins"));
 
     let initial_toml = r#"
 [general]
@@ -92,7 +95,7 @@ path = "plugins/demo_plugin"
     // 5. 测试 uninstall 命中不存在的前缀
     let un_none = pm.query("pm", "uninstall non_existent_prefix");
     assert_eq!(un_none.len(), 1);
-    assert_eq!(un_none[0].id, "no-plugins-found");
+    assert_eq!(un_none[0].id, "uninstall");
 
     // 6. 测试执行卸载动作 (模拟回车选中 uninstall-calc_mock)
     let payload =
@@ -161,8 +164,8 @@ path = "plugins/demo_plugin"
     let enabled_toml = fs::read_to_string(&mock_config).unwrap();
     assert!(enabled_toml.contains("enabled = true"));
 
-    // 引导项 id 与子命令同名：Tab 补全后应进入该子命令的提示/列表态
-    assert_eq!(pm.query("pm", "install")[0].id, "prompt-install-url");
+    // 引导项与提示项 id 都是子命令本身：Tab 补全后回到该子命令的提示/列表态
+    assert_eq!(pm.query("pm", "install")[0].id, "install");
 
     // Tab 补全闭环：具体条目把 item.id 原样拼进输入框，回传后必须仍能命中同一条目
     for input in ["enable", "disable", "uninstall"] {
@@ -245,6 +248,9 @@ export function on_select(item) {}
     let temp_dir = std::env::temp_dir().join("one_launcher_pm_install_test");
     let _ = fs::create_dir_all(&temp_dir);
     let mock_config = temp_dir.join("config.toml");
+    // 插件以「配置文件同级 plugins/」为安装基目录，隔离到各自的临时目录，
+    // 否则并行测试会把产物写进仓库 plugins/ 并互相干扰
+    let _ = fs::create_dir_all(temp_dir.join("plugins"));
     fs::write(&mock_config, "[general]\nhotkey = \"Alt+Space\"\n").unwrap();
 
     let mut configs = HashMap::new();
@@ -290,7 +296,7 @@ export function on_select(item) {}
     assert!(updated_toml.contains(r#"name = "测试天气插件""#));
 
     // 2. 本地 plugins/weather_test 目录下载完整：index.js, weather.dll, weather_icon.png
-    let dest_dir = PathBuf::from("plugins/weather_test");
+    let dest_dir = temp_dir.join("plugins/weather_test");
     assert!(dest_dir.join("index.js").exists(), "index.js 必须存在");
     assert!(
         dest_dir.join("weather.dll").exists(),
@@ -374,6 +380,9 @@ export function on_select(item) {}
     let temp_dir = std::env::temp_dir().join("one_launcher_pm_resolver_test");
     let _ = fs::create_dir_all(&temp_dir);
     let mock_config = temp_dir.join("config.toml");
+    // 插件以「配置文件同级 plugins/」为安装基目录，隔离到各自的临时目录，
+    // 否则并行测试会把产物写进仓库 plugins/ 并互相干扰
+    let _ = fs::create_dir_all(temp_dir.join("plugins"));
     fs::write(&mock_config, "[general]\nhotkey = \"Alt+Space\"\n").unwrap();
 
     let mut configs = HashMap::new();
@@ -439,7 +448,7 @@ export function on_select(item) {}
     assert!(updated_toml.contains(r#"prefix = "np:""#));
     assert!(updated_toml.contains(r#"name = "测试原生插件""#));
 
-    let dest_dir = PathBuf::from("plugins/native_test");
+    let dest_dir = temp_dir.join("plugins/native_test");
     assert!(dest_dir.join("index.js").exists(), "index.js 必须存在");
     assert!(
         dest_dir.join("native_core.dll").exists(),

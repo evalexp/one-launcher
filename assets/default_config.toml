@@ -4,7 +4,7 @@
 # ==============================================================================
 
 # 配置文件格式版本，与程序版本对齐，由程序在升级时自动维护，请勿手动修改
-config_version = "0.3.1"
+config_version = "0.3.2"
 
 [general]
 # 全局呼出/隐藏快捷键 (支持 Alt+Space, Ctrl+Space, Win+Space 等)
@@ -63,7 +63,9 @@ proxy = ""
 
 # ==============================================================================
 # 插件配置 [plugins]
-# 默认下发不携带/不启用任何预装插件。若需添加插件，可按如下格式配置：
+# 发行版只内置 plugin-manager（pm:）。其余插件见
+# https://github.com/evalexp/one-launcher-plugins，可用 pm: install 安装，
+# 或手动放入 plugins/<id>/ 后按如下格式配置：
 #
 # [plugins.my_plugin]
 # enabled = true

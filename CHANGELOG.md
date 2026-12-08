@@ -2,10 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [v0.3.2] - 2026-12-08
+
+### Changed
+- **仓库只保留插件管理器**：`calculator` / `clash` / `debug` / `everything` / `system` / `totp` 移出本仓库，独立维护在 <https://github.com/evalexp/one-launcher-plugins>。发行版只内置 `plugins/plugin-manager/`（`pm:`），作为在线安装、启用/禁用与卸载的统一入口；宿主能力不因此收窄——`launcher.*`、`dynamic_library`、`launcher.memory` 等通用接口全部保留，且不含任何单个插件的特例逻辑。
+- 随之移除上述插件的集成测试；`cli_test` 改用 `plugin-manager` 作为隔离查询目标。
 
 ### Fixes
-- **plugin-manager 条目 id 无法被 Tab 补全复用**：`enable-<id>` / `disable-<id>` / `uninstall-<id>` / `install-<pid>` 这类连字符拼接的 id 被 Tab 补全成 `pm: disable-calculator` 后，`on_query` 按子命令切分只会得到 `-calculator`，匹配不到任何插件，补全反而丢失结果。现在 id 改用空格分隔的命令形式（`disable calculator`、`install <url>`），引导项 id 直接是子命令本身（`install` / `enable` / `disable` / `uninstall`），Tab 后输入即为可直接执行的精确命令。
+- **plugin-manager 条目 id 无法被 Tab 补全复用**：`enable-<id>` / `disable-<id>` / `uninstall-<id>` / `install-<pid>` 这类连字符拼接的 id 被 Tab 补全成 `pm: disable-calculator` 后，`on_query` 按子命令切分只会得到 `-calculator`，匹配不到任何插件，补全反而丢失结果。现在 id 改用空格分隔的命令形式（`disable calculator`、`install <url>`），引导项与提示项（「请输入地址」「当前没有已禁用的插件」等）的 id 统一为子命令本身（`install` / `enable` / `disable` / `uninstall`），Tab 后输入即为可回传的精确命令，补全闭环成立。
 
 ## [v0.3.1] - 2026-12-08
 

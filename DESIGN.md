@@ -169,16 +169,21 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 
 ---
 
-## 4. 插件生态就绪清单
+## 4. 插件生态
 
-| 插件名称 | 目录 | 触发前缀 | 核心功能 |
+发行版只内置 **插件管理器**（`plugins/plugin-manager/`），它是在线安装、依赖解析、启用/禁用与卸载的统一入口。其余功能插件由独立仓库 [one-launcher-plugins](https://github.com/evalexp/one-launcher-plugins) 维护，不随本仓库分发：通过 `pm: install <地址>` 安装到 `plugins/<id>/`，或手动放入后在 `config.toml` 中配置 `[plugins.<id>]` 启用。
+
+宿主只提供通用能力（`launcher.*` API、`dynamic_library` 动态库绑定、`launcher.memory` 缓冲区分配等），不包含任何单个插件的特例逻辑——任何行为都来自插件自身的脚本声明。
+
+| 插件 | 触发前缀 | 核心功能 | 归属 |
 | :--- | :--- | :--- | :--- |
-| **Clash 控制器** | `plugins/clash/` | `clash:` | 订阅自动备份与更新、MetaCubeXD 控制台跳转、系统代理一键启停（`batch_exec` + `auto_sudo`）、配置时间戳查看 |
-| **系统管理** | `plugins/system/` | `sys:` | 快速退出程序、即时重载配置与插件、使用默认编辑器编辑 `config.toml` |
-| **极速计算器** | `plugins/calculator/` | `=` | 高精度数学表达式快速解析与计算结果一键复制 |
-| **Everything 全盘搜索** | `plugins/everything/` | `fs:` | 联动 Everything SDK / 原生接口快速检索系统文件与路径定位；插件级 `max_results`（默认 50，硬上限 500）独立于 UI 渲染条数 |
-| **TOTP 动态令牌** | `plugins/totp/` | `otp:` | 基于标准 HMAC-SHA1 的 2FA 验证码离线实时计算与剪贴板复制 |
-| **插件管理器** | `plugins/plugin-manager/` | `pm:` | 插件在线安装、依赖自动检测、插件热启用/禁用、本地插件卸载与配置维护 |
+| **插件管理器** | `pm:` | 在线安装、依赖自动检测、热启用/禁用、本地卸载与配置维护 | 内置（随发行版） |
+| **Clash 控制器** | `clash:` | 订阅自动备份与更新、MetaCubeXD 控制台跳转、系统代理一键启停（`batch_exec` + `auto_sudo`）、配置时间戳查看 | 独立维护 |
+| **系统管理** | `sys:` | 快速退出程序、即时重载配置与插件、使用默认编辑器编辑 `config.toml` | 独立维护 |
+| **极速计算器** | `=` | 高精度数学表达式快速解析与计算结果一键复制 | 独立维护 |
+| **Everything 全盘搜索** | `fs:` | 联动 Everything SDK / 原生接口检索系统文件与路径定位；插件级 `max_results`（默认 50，硬上限 500）独立于 UI 渲染条数 | 独立维护 |
+| **TOTP 动态令牌** | `otp:` | 基于标准 HMAC-SHA1 的 2FA 验证码离线实时计算与剪贴板复制 | 独立维护 |
+| **调试工具** | `dbg:` | `launcher.debug` 指标读取、minidump 导出与 JSONL 快照 | 独立维护 |
 
 ---
 
@@ -210,6 +215,10 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 ---
 
 ## 6. 版本更新记录
+
+### v0.3.2
+- **仓库拆分**：`calculator` / `clash` / `debug` / `everything` / `system` / `totp` 移出本仓库独立维护，发行版只内置 `plugins/plugin-manager/`。宿主能力不受影响，第三方插件通过 `pm: install` 或手动放置到 `plugins/<id>/` 使用。
+- **plugin-manager 条目 id**：`enable-<id>` / `disable-<id>` / `uninstall-<id>` / `install-<pid>` 这类连字符拼接的 id 被 Tab 补全后无法被 `on_query` 还原（切成 `-calculator`）。改为空格分隔的命令形式（`disable calculator`、`install <url>`），引导项 id 直接是子命令本身。
 
 ### v0.3.1
 - **修复通用 FFI 的悬垂参数指针**：`libffi` 的 `Arg` 只保存地址，v0.3.0 在调用处用 `Arg::new(&(临时 usize))` 传字符串/指针参数，闭包结束即悬垂。debug 构建因栈槽未复用而侥幸正确，release 构建下调用任何带字符串或指针参数的动态库函数都会段错误（如 Everything 插件查询 `fs: l` 闪退）。现在 `CValue` 自身持有参数值（`Ptr` 存地址、`Wide` 构造时物化缓冲区指针），`as_arg` 返回指向其内部字段的引用，`cif.call` 期间稳定。

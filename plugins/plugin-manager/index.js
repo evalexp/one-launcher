@@ -982,7 +982,7 @@ export function on_query(input) {
     if (filtered.length === 0) {
       return [
         {
-          id: "no-disabled-plugins",
+          id: "enable",
           title: "当前没有已禁用的插件",
           subtitle: query ? `未找到匹配 "${query}" 的已禁用插件` : "所有已安装插件均处于启用状态",
           icon: "info",
@@ -1020,7 +1020,7 @@ export function on_query(input) {
     if (filtered.length === 0) {
       return [
         {
-          id: "no-enabled-plugins",
+          id: "disable",
           title: "当前没有可禁用的插件",
           subtitle: query ? `未找到匹配 "${query}" 的活跃插件` : "当前没有其他处于启用状态的插件",
           icon: "info",
@@ -1058,7 +1058,7 @@ export function on_query(input) {
     if (filtered.length === 0) {
       return [
         {
-          id: "no-plugins-found",
+          id: "uninstall",
           title: "未找到匹配的可卸载插件",
           subtitle: query ? `没有匹配 "${query}" 的插件` : "当前没有已安装或声明的第三方插件",
           icon: "warn",
@@ -1087,7 +1087,7 @@ export function on_query(input) {
     if (!target) {
       return [
         {
-          id: "prompt-install-url",
+          id: "install",
           title: "请输入插件 index.js 地址",
           subtitle: "例如: install github.com/owner/repo/index.js 或 direct URL",
           icon: "info",
@@ -1101,7 +1101,7 @@ export function on_query(input) {
     if (!parsed) {
       return [
         {
-          id: "invalid-url",
+          id: "install",
           title: "无效的插件地址格式",
           subtitle: `已输入: "${target}"，支持 GitHub, Gitee, GitLab 或 HTTP/HTTPS 直链`,
           icon: "warn",

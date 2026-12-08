@@ -251,6 +251,8 @@ interface SearchResultItem {
 > | `` id: `disable-${id}` `` | `pm: disable-calculator` | ❌ 子命令切成 `disable` 后剩下 `-calculator`，匹配不到任何插件 |
 >
 > 参数化命令可以直接把参数写进 id（用空格分隔），这样 Tab 后得到的就是一条可直接回车执行的完整命令。
+>
+> **提示/引导类条目也不例外**：像「请输入安装地址」「当前没有已禁用的插件」这种占位条目，id 也要写成可回传的子命令（如 `install`、`enable`），否则 Tab 补全成 `pm: prompt-install-url` 后 `on_query` 匹配不到任何分支，结果直接变空。
 
 ---
 
@@ -837,7 +839,7 @@ OneLauncher 提供用于在终端中完全隔离调试插件的命令行模式�
 
 | 参数 | 缩写 | 说明 |
 | :--- | :--- | :--- |
-| `-plugin <target>` | `-p` | **隔离加载单个插件**：支持指定插件名（如 `clash`、`system`）、插件目录（`plugins/clash`）或入口脚本绝对路径 |
+| `-plugin <target>` | `-p` | **隔离加载单个插件**：支持指定插件名（如 `plugin-manager`）、插件目录（`plugins/plugin-manager`）或入口脚本绝对路径 |
 | `-input "<query>"` | `-i`, `-q` | 指定查询内容（如 `"sys:"`、`"clash: update"`、`""`） |
 | `-select <id\|index>`| `-s` | 查询完成后自动触发指定结果条目的 `on_select` 进行动作测试 |
 | `-debug` | `-d` | 开启调试模式（日志级别自动提升为 `debug`，并输出至控制台） |

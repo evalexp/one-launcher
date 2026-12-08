@@ -30,9 +30,9 @@ fn test_cli_args_parsing() {
 fn test_cli_isolated_plugin_query_and_select() {
     let args = vec![
         "-plugin".to_string(),
-        "plugins/system".to_string(),
+        "plugins/plugin-manager".to_string(),
         "-input".to_string(),
-        "sys:".to_string(),
+        "pm:".to_string(),
         "-log-level".to_string(),
         "silent".to_string(),
     ];
