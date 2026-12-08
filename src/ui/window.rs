@@ -46,6 +46,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+gpui_kit::actions!(one_launcher, [CompleteSelected]);
+
 const TRAY_HOST_CLASS_NAME: &str = "OneLauncher_TrayHost_Class";
 const WM_APP_RELOAD_HOTKEY: u32 = WM_USER + 200;
 const WM_APP_POSITION: u32 = WM_USER + 201;
@@ -730,6 +732,62 @@ impl LauncherView {
         true
     }
 
+    /// Tab 补全的 Action 入口
+    fn on_complete_selected(
+        &mut self,
+        _: &CompleteSelected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 菜单打开时不补全，交由菜单自己的键盘处理
+        if self.context_menu.is_some() {
+            return;
+        }
+        self.complete_selected(window, cx);
+    }
+
+    /// Tab 补全：把当前选中插件项的输入补成「前缀 + 条目 id」
+    ///
+    /// 插件按 Filter Action 约定用条目 id 匹配输入（如 `threads` 对应 `dbg: threads`），
+    /// 因此无需额外声明补全字段，直接复用 `item_id`。
+    fn complete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(self.selected_index) else {
+            return;
+        };
+        let SearchResultKind::Plugin {
+            plugin_id, item_id, ..
+        } = &item.kind
+        else {
+            // 应用条目没有「命令输入」语义
+            return;
+        };
+        debug!("Tab 补全: plugin={plugin_id} item={item_id}");
+
+        let Some((_, _, prefix)) = self
+            .plugin_prefixes
+            .iter()
+            .find(|(id, _, _)| id == plugin_id)
+        else {
+            return;
+        };
+
+        let target = item_id.trim();
+        if target.is_empty() {
+            return;
+        }
+
+        let completed = format!("{} {}", prefix.trim_end(), target);
+        let current = self.input.read(cx).value().to_string();
+        if current.trim() == completed {
+            // 已经是补全结果，避免重复触发查询
+            return;
+        }
+
+        self.input
+            .update(cx, |state, cx| state.set_value(&completed, window, cx));
+        self.update_search(cx);
+    }
+
     fn activate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.results.is_empty() || self.selected_index >= self.results.len() {
             return;
@@ -1099,6 +1157,7 @@ impl Render for LauncherView {
             .size_full()
             .p(px(WINDOW_PADDING))
             .capture_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(Self::on_complete_selected))
             .child(card);
 
         let Some(menu) = self.context_menu.as_ref() else {
@@ -1693,6 +1752,8 @@ pub fn run_launcher(config_mgr: ConfigManager, app_indexer: AppIndexManager) -> 
         .run(move |cx| {
             gpui_kit::init(cx);
             configure_theme(cx);
+            // Tab 默认会被 GPUI 用于焦点遍历，先绑定到补全 Action 才能拿到按键
+            cx.bind_keys([gpui_kit::KeyBinding::new("tab", CompleteSelected, None)]);
 
             let cfg = config_mgr.get();
             HIDE_ON_BLUR.store(cfg.general.hide_on_blur, Ordering::Relaxed);

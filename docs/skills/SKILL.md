@@ -160,6 +160,21 @@ interface SearchResultItem {
 }
 ```
 
+#### Tab 补全约定
+
+插件条目被选中时按 `Tab`，宿主会把输入框补成 **`<prefix> <item.id>`** 并立即重新查询，便于从候选快速转为精确命令：
+
+```
+输入 dbg: th  → 候选中选中「线程统计」(id = threads)
+按 Tab        → 输入变成 dbg: threads，结果刷新为该命令的实时数据
+```
+
+因此按 Filter Action 模式设计时，**`item.id` 应当就是用户要输入的命令本身**（如 `quit`、`reload`、`threads`），插件用 `item.id.toLowerCase().startsWith(input)` 过滤即可获得「输入即补全」的完整体验。
+
+参数化命令（如 `install <url>`）不要依赖 Tab：宿主只会补到 `id` 为止，其余参数仍需用户手动输入。
+
+---
+
 #### 内置图标库 (`icon`)
 
 无需额外引入图片资产，可直接使用宿主内置的矢量/预设图标 ID：
@@ -633,13 +648,16 @@ console.error("致命错误记录");
    - 全局变量严格限制为共享网关 `launcher` 与自有上下文 `self`；
    - `on_setup()` 必须为无参定义；
    - 仅 `on_query(input)`、`on_select(item)`、`on_rclick(item)` 与 `on_menu_select(item, actionId)` 允许接收参数。
-7. [ ] **右键菜单（可选）规范**：
+7. [ ] **Tab 补全（可选）规范**：
+   - 采用 Filter Action 模式时，`item.id` 应等于用户输入的命令字符串（`input` 为其前缀），使 Tab 能补出可直接执行的输入；
+   - 需要参数的条目不要把参数塞进 `id`，否则 Tab 补全会补出不完整的命令。
+8. [ ] **右键菜单（可选）规范**：
    - `on_rclick` 必须返回数组，每项至少包含非空 `title`；无可用动作时返回 `[]`，宿主据此隐藏菜单；
    - 动作优先使用闭包（`action: () => {}`），需要与 `on_select` 共用分支时改用字符串 `id` 并实现 `on_menu_select`；
    - 菜单动作应保持轻量，避免在 `on_rclick` 中执行网络或磁盘操作（此时仅生成菜单）。
-8. [ ] **长耗时操作原生进度条反馈**：
+9. [ ] **长耗时操作原生进度条反馈**：
    - 涉及网络批量下载、依赖拉取或耗时大于 1 秒的任务，建议调用 `launcher.progress.create(...)` 唤起原生独立线程进度条，保持用户体验平滑，并在任务结束或异常时务必调用 `close()`。
-9. [ ] **系统网络代理透明解耦**：
+10. [ ] **系统网络代理透明解耦**：
    - 插件网络请求直接调用 `launcher.http` 或全局 `fetch`，严禁在插件业务代码中硬编码或手动判断代理规则；宿主在底层根据 `config.toml` 的 `[network]` 配置统一完成透明路由。
 
 ---

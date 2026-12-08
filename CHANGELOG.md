@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - **右键菜单点击穿透**：菜单打开时给遮罩层加上鼠标遮挡（`occlude`），点击菜单项或菜单外部都只作用于菜单本身，不再连带触发位于同一坐标的结果行 `on_select`。
 
 ### Features
+- **Tab 补全**：选中插件条目后按 `Tab`，输入框自动补成 `<prefix> <item.id>` 并立即重新查询（如 `dbg: th` 选中「线程统计」后按 Tab 变为 `dbg: threads`）。重复按 Tab 幂等；应用条目与菜单打开时不触发。
 - **插件调试接口 `launcher.debug`**：提供 `memory()` / `handles()` / `threads()` / `runtime()` / `snapshot()` 实时指标读取，以及 `dump()`（minidump，含完整内存与句柄表）与 `export()`（JSONL 追加）两种落盘方式；`set_output()` 可指定输出目录。全部接口仅在插件主动调用时执行，宿主不做后台采样。
 - **debug 插件**：`dbg:` 前缀，查询即显示内存/句柄/线程/QuickJS 运行时数值，回车复制 JSON；`dbg: dump` 导出内存转储、`dbg: export` 追加统计快照、`dbg: output <dir>` 设置输出目录。
 - **插件右键菜单**：新增可选生命周期 `on_rclick(item)`，插件可为结果条目返回上下文菜单；菜单项支持闭包动作（`action: () => {}`）、字符串动作与显式 `id`。闭包由插件 Context 内的注册表持有，宿主只传递可序列化的 `id`，点击时在同一 Worker 线程按 id 执行，避免跨 FFI 持久化 JS 函数。
