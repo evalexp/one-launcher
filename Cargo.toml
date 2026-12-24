@@ -1,6 +1,6 @@
 [package]
 name = "one-launcher"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 authors = ["Evalexp"]
 description = "A blazingly fast, lightweight launcher for Windows with Everything integration"
@@ -76,6 +76,10 @@ features = [
 # 嵌入 exe 图标与版本信息
 [build-dependencies]
 winresource = "0.1"
+
+[patch.crates-io]
+# 隐藏/不可呈现窗口时暂停 VSync 轮询，避免常驻托盘空转。
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [profile.release]
 opt-level = 3

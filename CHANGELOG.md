@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.3.3] - 2026-12-24
+
+### Fixes
+- **隐藏状态下的 CPU 持续占用（VSync 空转）**：修复 GPUI Windows 后端的 `VSyncProvider` 在窗口隐藏、最小化或不可呈现时仍以屏幕刷新率调用 `DwmFlush()` 并无效化窗口的问题。通过本地 `vendor/gpui-pre-windows` 补丁增加 `VsyncWake` 条件变量：没有可呈现窗口时暂停 VSync 轮询与隐藏窗口的 `RedrawWindow()`，窗口显示、恢复或重新创建时立即唤醒；保留 500ms 兜底以捕获虚拟桌面切换等 cloak 状态变化。
+- **隐藏态输入焦点与轮询清理**：取消启动时对尚未显示窗口的输入框聚焦；隐藏时释放 GPUI 逻辑焦点，并将光标闪烁配置为 3 秒无活动后停止（重新聚焦或输入时恢复）；失焦检测线程在窗口隐藏或禁用 `hide_on_blur` 时阻塞，不再每 80ms 唤醒。
+- 修复后隐藏空闲期间 VSync 线程不再产生周期性 CPU 占用，显示后的渲染节拍与窗口交互保持不变。
+
 ## [v0.3.2] - 2026-12-08
 
 ### Changed

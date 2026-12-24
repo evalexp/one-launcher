@@ -149,6 +149,7 @@ static UI_TX: OnceLock<async_channel::Sender<UiEvent>> = OnceLock::new();
 static LAUNCHER_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAUNCHER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static BLUR_WATCHER: OnceLock<std::thread::Thread> = OnceLock::new();
 static LAUNCHER_WAS_FOREGROUND: AtomicBool = AtomicBool::new(false);
 static HIDE_ON_BLUR: AtomicBool = AtomicBool::new(true);
 /// 是否沿用上次拖动位置（跟随配置热重载）
@@ -884,6 +885,8 @@ impl LauncherView {
             self.send_menu_dismiss(&menu.plugin_id);
         }
         self.pending_menu = None;
+        // 原生隐藏不清除 GPUI 逻辑焦点；下次显示时由 show() 重新聚焦。
+        window.blur(cx);
         post_to_tray(WM_APP_HIDE, 0, 0);
         LAUNCHER_VISIBLE.store(false, Ordering::Relaxed);
         LAUNCHER_WAS_FOREGROUND.store(false, Ordering::Relaxed);
@@ -917,6 +920,7 @@ impl LauncherView {
         window.activate_window();
 
         self.focus_input(window, cx);
+        wake_blur_watcher();
         cx.notify();
     }
 
@@ -960,6 +964,7 @@ impl LauncherView {
                     new_cfg.network.get_effective_proxy().map(str::to_string),
                 );
                 HIDE_ON_BLUR.store(new_cfg.general.hide_on_blur, Ordering::Relaxed);
+                wake_blur_watcher();
                 REMEMBER_POSITION.store(new_cfg.general.remember_position, Ordering::Relaxed);
                 *hotkey_text().lock() = new_cfg.general.hotkey.clone();
 
@@ -1659,6 +1664,14 @@ fn configure_theme(cx: &mut App) {
     theme.input = rgb(COLOR_BORDER).into();
     theme.radius = px(8.0);
     theme.focus_ring = false;
+
+    // 通过 update 同步到输入框使用的 Base 主题。隐藏窗口的 blur 事件可能
+    // 延后到下一帧才派发，用空闲超时兜底，避免光标定时器无限续期。
+    Theme::update(cx, |theme| {
+        theme.cursor_blink =
+            gpui_kit::base::input::CursorBlink::blinking(Duration::from_millis(500))
+                .with_idle_timeout(Duration::from_secs(3));
+    });
 }
 
 fn launcher_window_options() -> WindowOptions {
@@ -1759,12 +1772,25 @@ fn should_auto_hide() -> bool {
     true
 }
 
+fn wake_blur_watcher() {
+    if let Some(watcher) = BLUR_WATCHER.get() {
+        watcher.unpark();
+    }
+}
+
 /// 独立线程检测前台窗口变化，避免 WM_TIMER 在 GPUI 高频消息队列中饥饿。
 fn start_blur_watcher() {
-    std::thread::Builder::new()
+    let watcher = std::thread::Builder::new()
         .name("OneLauncher-BlurWatcher".to_string())
         .spawn(|| {
             loop {
+                // 隐藏或禁用失焦隐藏时完全阻塞。unpark 保留唤醒令牌，
+                // 即使 show / 配置重载发生在 park 之前，也不会丢失唤醒。
+                while !LAUNCHER_VISIBLE.load(Ordering::Relaxed)
+                    || !HIDE_ON_BLUR.load(Ordering::Relaxed)
+                {
+                    std::thread::park();
+                }
                 std::thread::sleep(Duration::from_millis(80));
                 if should_auto_hide() {
                     info!("启动器失去焦点，自动隐藏");
@@ -1773,6 +1799,7 @@ fn start_blur_watcher() {
             }
         })
         .expect("创建失焦检测线程失败");
+    let _ = BLUR_WATCHER.set(watcher.thread().clone());
 }
 
 unsafe extern "system" fn tray_wndproc(
@@ -1876,7 +1903,8 @@ pub fn run_launcher(config_mgr: ConfigManager, app_indexer: AppIndexManager) -> 
 
             let (window_handle, view) =
                 match gpui_kit::open_window(launcher_window_options(), cx, |window, cx| {
-                    let view = cx.new(|cx| {
+                    // 启动后常驻托盘，首次显示前不启动输入框的光标闪烁。
+                    cx.new(|cx| {
                         LauncherView::new(
                             window,
                             cx,
@@ -1884,9 +1912,7 @@ pub fn run_launcher(config_mgr: ConfigManager, app_indexer: AppIndexManager) -> 
                             app_indexer.clone(),
                             tx_response.clone(),
                         )
-                    });
-                    view.update(cx, |this, cx| this.focus_input(window, cx));
-                    view
+                    })
                 }) {
                     Ok(result) => result,
                     Err(err) => {
