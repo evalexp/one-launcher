@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.4.0] - 2026-12-30
+
+### Features
+- **托盘设置窗口**：托盘右键新增「设置」项，打开独立 GPUI 设置窗口，覆盖通用、外观、应用索引、日志、网络与插件页；保存后写回 `config.toml`（保留注释与格式）并触发重载即时生效；关闭时若有未保存修改弹窗确认。
+- **全局热键录入**：点击后直接按下组合键录入，录制期间临时注销全局热键，`Esc` 取消。
+- **列表与选择器**：额外扫描目录改为列表 + 系统文件夹选择对话框；排除关键词改为列表 + 输入框逐项添加。
+- **插件管理内置化**：设置窗口插件页支持从云端地址（GitHub / Gitee / GitLab / 直链）或本地 `index.js` 文件安装（内嵌进度条）、启用/禁用、卸载（Worker 释放 DLL 句柄后移除配置并删除目录），并自动发现 `plugins/` 中未配置的本地插件；插件 metadata 通过隔离 QuickJS Context 启动时解析并与 config 合并，禁用插件也能正确显示名称与前缀。
+
+### Changed
+- **移除内置 plugin-manager 脚本**（`plugins/plugin-manager/`）；插件管理能力由设置窗口承接。
+- **发布产物精简**：GitHub Actions 仅发布标准 zip 与单文件 exe，不再提供 with-plugin-manager 版本。
+- 配置 `config_version` 更新为 `0.4.0`。
+
 ## [v0.3.3] - 2026-12-24
 
 ### Fixes

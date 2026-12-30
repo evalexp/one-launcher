@@ -28,11 +28,29 @@ fn test_cli_args_parsing() {
 
 #[test]
 fn test_cli_isolated_plugin_query_and_select() {
+    let dir = std::env::temp_dir().join(format!(
+        "one_launcher_cli_isolated_plugin_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("index.js"),
+        r#"
+        export const metadata = { name: "CLI 隔离测试插件", prefix: "cli:" };
+        export function on_query(input) {
+            return [{ id: "hello", title: "Hello", subtitle: "", icon: "info", badge: "测试", payload: {} }];
+        }
+        export function on_select(item) {}
+        "#,
+    )
+    .unwrap();
+
     let args = vec![
         "-plugin".to_string(),
-        "plugins/plugin-manager".to_string(),
+        dir.to_string_lossy().to_string(),
         "-input".to_string(),
-        "pm:".to_string(),
+        "cli:".to_string(),
         "-log-level".to_string(),
         "silent".to_string(),
     ];
@@ -40,4 +58,6 @@ fn test_cli_isolated_plugin_query_and_select() {
     let cli = CliArgs::parse_from(&args);
     let code = cli::run_cli(&cli);
     assert_eq!(code, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -15,7 +15,7 @@ OneLauncher 是基于 Rust + GPUI-Kit（D3D11）+ QuickJS 打造的原生启动�
 
 - **运行环境**：内嵌 **QuickJS ES2020** 引擎，支持标准 ES 模块（`export` / `import`）。
 - **线程隔离**：所有插件生命周期（`on_setup`、`on_query`、`on_select`、`on_rclick`、`on_menu_select` 及 FFI 调用）均在**后台专用 Worker 线程**中串行执行，绝不阻塞 UI 渲染与用户输入。
-- **前缀路由 (Prefix Routing)**：每个插件必须通过 `metadata.prefix` 声明独占触发前缀（如 `clash:`、`sys:`、`pm:`、`=`、`fs:`）。
+- **前缀路由 (Prefix Routing)**：每个插件必须通过 `metadata.prefix` 声明独占触发前缀（如 `clash:`、`sys:`、`demo:`、`=`、`fs:`）。
 - **零膨胀原则**：严禁引入庞大的前端第三方 npm 包。充分利用宿主注入的原生能力（`launcher.fs`、`launcher.http`、`launcher.shell` 等）。
 
 ---
@@ -247,12 +247,12 @@ interface SearchResultItem {
 >
 > | 写法 | Tab 补全结果 | 结果 |
 > | :--- | :--- | :--- |
-> | `id: "disable calculator"` | `pm: disable calculator` | ✅ `on_query` 解析出子命令 `disable` + 参数 `calculator`，精确命中 1 条 |
-> | `` id: `disable-${id}` `` | `pm: disable-calculator` | ❌ 子命令切成 `disable` 后剩下 `-calculator`，匹配不到任何插件 |
+> | `id: "disable calculator"` | `demo: disable calculator` | ✅ `on_query` 解析出子命令 `disable` + 参数 `calculator`，精确命中 1 条 |
+> | `` id: `disable-${id}` `` | `demo: disable-calculator` | ❌ 子命令切成 `disable` 后剩下 `-calculator`，匹配不到任何插件 |
 >
 > 参数化命令可以直接把参数写进 id（用空格分隔），这样 Tab 后得到的就是一条可直接回车执行的完整命令。
 >
-> **提示/引导类条目也不例外**：像「请输入安装地址」「当前没有已禁用的插件」这种占位条目，id 也要写成可回传的子命令（如 `install`、`enable`），否则 Tab 补全成 `pm: prompt-install-url` 后 `on_query` 匹配不到任何分支，结果直接变空。
+> **提示/引导类条目也不例外**：像「请输入安装地址」「当前没有已禁用的插件」这种占位条目，id 也要写成可回传的子命令（如 `install`、`enable`），否则 Tab 补全成 `demo: prompt-install-url` 后 `on_query` 匹配不到任何分支，结果直接变空。
 
 ---
 
@@ -839,7 +839,7 @@ OneLauncher 提供用于在终端中完全隔离调试插件的命令行模式�
 
 | 参数 | 缩写 | 说明 |
 | :--- | :--- | :--- |
-| `-plugin <target>` | `-p` | **隔离加载单个插件**：支持指定插件名（如 `plugin-manager`）、插件目录（`plugins/plugin-manager`）或入口脚本绝对路径 |
+| `-plugin <target>` | `-p` | **隔离加载单个插件**：支持指定插件名（如 `everything`）、插件目录（`plugins/everything`）或入口脚本绝对路径 |
 | `-input "<query>"` | `-i`, `-q` | 指定查询内容（如 `"sys:"`、`"clash: update"`、`""`） |
 | `-select <id\|index>`| `-s` | 查询完成后自动触发指定结果条目的 `on_select` 进行动作测试 |
 | `-debug` | `-d` | 开启调试模式（日志级别自动提升为 `debug`，并输出至控制台） |

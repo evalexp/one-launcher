@@ -127,6 +127,16 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
   - 迁移保留用户已有取值、键顺序、自定义注释与 `[plugins.*]` 段；文件头部注释块被移动到版本键上方而非重复。
   - 配置文件无法解析时备份为 `config.toml.broken-<时间戳>` 并用最新模板重建，保证程序仍可启动。
   - 写回采用「临时文件 + 重命名」原子替换；迁移备份最多保留 3 份。
+- **设置窗口 (`src/ui/settings_window.rs`)**：
+  - 托盘右键「设置」打开独立 GPUI 窗口（`WindowKind::Normal`，带系统标题栏与关闭按钮），使用 `gpui-component` 的 `Settings` 组件渲染侧边栏与分组表单。
+  - 编辑草稿保存在 `Entity<SettingsModel>` 中，覆盖 `[general]`、`[appearance]`、`[apps]`、`[log]`、`[network]` 全部字段以及 `[plugins.<id>]` 的 `enabled` / `prefix` / `name`；插件私有 `[plugins.<id>.config]` 不在界面中编辑。
+  - 全局热键为点击后按键录入控件：点击时把焦点置于根视图（`track_focus` + `capture_key_down`）以接收按键，录制期间临时注销全局热键（`suspend_global_hotkey`）避免当前热键拦截按键，`Esc` 取消，录入完成或关闭窗口时恢复。
+  - 额外扫描目录以列表展示并调用系统文件夹选择对话框（`IFileOpenDialog`）添加：对话框在独立 STA 线程执行，结果经 channel 回传 UI 线程更新草稿，避免模态循环阻塞 GPUI 消息循环导致重入崩溃；排除关键词以列表展示并通过输入框逐项添加。
+  - 插件按插件显示名分块（`SettingGroup`），每组包含启用开关、触发前缀、显示名称与卸载按钮；插件 metadata 通过隔离 QuickJS Context 执行插件模块获取（`src/plugin/meta.rs`）并与 config 显式配置合并，缺少 metadata 的插件不允许加载；已启用插件显示 Worker 加载结果，禁用/未配置插件通过扫描插件目录解析 metadata 显示。
+  - 插件页提供两个安装入口：从云端安装（`src/plugin/install.rs`：URL 解析、下载、metadata 分析、依赖资源落盘）与从本地文件安装（选择本地 `index.js`，读取脚本、解析 metadata 并把同目录依赖资源复制到插件目录）；配置由 UI 线程写入，安装期间在安装区域显示内嵌 `Progress` 进度条，进度由安装线程经 channel 回传 UI 线程；卸载（Worker `unload_plugin` 释放 DLL 句柄后移除配置并删除目录）与本地未配置插件的发现和「添加配置并启用」。
+  - `PluginManager` 维护插件 id → DLL 句柄映射表（`HashMap<String, Arc<LoadedDynamicLibraries>>`，`Arc` 共享句柄），`unload_plugin` 先移除插件 Context 再从映射表移除句柄以 `FreeLibrary`；`ConfigManager` 的 `save` / `add_plugin` / `remove_plugin` 由写锁串行化，`toml_edit` 就地修改保留注释与子表。
+  - 「保存并应用」调用 `ConfigManager::save`（`toml_edit` 就地更新磁盘文件并保留注释），随后触发 `UiEvent::ReloadConfig` 复用主窗口重载逻辑即时生效；热键在保存前用 `parse_hotkey` 校验格式。
+  - 关闭窗口时若草稿与上次加载/保存的配置不一致，弹原生确认框询问是否放弃修改并退出；「恢复默认」保留插件配置、仅重置其余字段。
 
 ### 3.4 GPUI-Kit 渲染与图标异步缓存 (`src/ui/`)
 - **渲染层**：主窗口基于 `gpui-kit`（GPUI + `gpui-component` + Lucide 图标资源）构建，由 D3D11 后端绘制，取代早期的 Win32 GDI 双缓冲实现。
@@ -174,13 +184,12 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 
 ## 4. 插件生态
 
-发行版只内置 **插件管理器**（`plugins/plugin-manager/`），它是在线安装、依赖解析、启用/禁用与卸载的统一入口。其余功能插件由独立仓库 [one-launcher-plugins](https://github.com/evalexp/one-launcher-plugins) 维护，不随本仓库分发：通过 `pm: install <地址>` 安装到 `plugins/<id>/`，或手动放入后在 `config.toml` 中配置 `[plugins.<id>]` 启用。
+本仓库不内置任何插件。功能插件由独立仓库 [one-launcher-plugins](https://github.com/evalexp/one-launcher-plugins) 维护，不随本仓库分发；可在托盘设置窗口的「插件」页从云端地址或本地 `index.js` 安装到 `plugins/<id>/`，也可手动放入后在 `config.toml` 中配置 `[plugins.<id>]` 启用。安装、启用/禁用、卸载与本地未配置插件发现均由宿主设置界面直接完成。
 
 宿主只提供通用能力（`launcher.*` API、`dynamic_library` 动态库绑定、`launcher.memory` 缓冲区分配等），不包含任何单个插件的特例逻辑——任何行为都来自插件自身的脚本声明。
 
 | 插件 | 触发前缀 | 核心功能 | 归属 |
 | :--- | :--- | :--- | :--- |
-| **插件管理器** | `pm:` | 在线安装、依赖自动检测、热启用/禁用、本地卸载与配置维护 | 内置（随发行版） |
 | **Clash 控制器** | `clash:` | 订阅自动备份与更新、MetaCubeXD 控制台跳转、系统代理一键启停（`batch_exec` + `auto_sudo`）、配置时间戳查看 | 独立维护 |
 | **系统管理** | `sys:` | 快速退出程序、即时重载配置与插件、使用默认编辑器编辑 `config.toml` | 独立维护 |
 | **极速计算器** | `=` | 高精度数学表达式快速解析与计算结果一键复制 | 独立维护 |
@@ -199,16 +208,12 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 - **CI 流水线**：基于 GitHub Actions (`.github/workflows/release.yml`)，严格配置仅在 Release Tag (`push.tags: ['v*']`) 触发自动编译与发布。
 
 ### 5.2 分发包体系
-发布流程并行产出两个发行包与一份独立可执行文件：
+发布流程产出一个发行包与一份独立可执行文件：
 
 1. **标准发布版 (`OneLauncher-${tag}-windows-x64.zip`)**：
    - 面向纯粹启动器需求的用户，纯净轻量。
    - 包含主程序 `one-launcher.exe`、默认纯净 `config.toml` 与使用说明，不携带任何预装插件。
-2. **插件管理器发布版 (`OneLauncher-${tag}-with-plugin-manager-windows-x64.zip`)**：
-   - 内置 `plugins/plugin-manager` 插件目录。
-   - 预配置默认 `config.toml` 中开启 `[plugins.plugin-manager]` (`enabled = true`)。
-   - 用户解压即具备在线安装与管理插件能力。
-3. **单文件直接下载 (`one-launcher-${tag}-windows-x64.exe`)**：
+2. **单文件直接下载 (`one-launcher-${tag}-windows-x64.exe`)**：
    - 包含版本标签的独立 Release 可执行程序，便于单文件快捷更新或部署。
 
 ### 5.3 配置文件兼容性
@@ -218,6 +223,12 @@ OneLauncher 是一款面向 Windows 平台打造的原生轻量级快速启动�
 ---
 
 ## 6. 版本更新记录
+
+### v0.4.0
+- **设置窗口与动态配置**：托盘右键新增「设置」，独立 GPUI 窗口覆盖通用、外观、应用索引、日志、网络与插件；配置通过 `toml_edit` 就地写回（保留注释）并触发重载即时生效；支持热键按键录入、额外扫描目录系统选择框、排除关键词列表、未保存关闭确认。
+- **插件管理内置化**：设置窗口插件页支持从云端地址或本地 `index.js` 安装（内嵌进度条）、启用/禁用、卸载（Worker 释放 DLL 句柄后移除配置并删除目录）以及发现并启用本地未配置插件；插件 metadata 通过隔离 QuickJS Context 解析并与配置合并。
+- **移除内置 plugin-manager 脚本**；发布流程仅发布程序（标准 zip 与单文件 exe），不再发布 with-plugin-manager 版本。
+- **兼容性**：配置格式兼容，`config_version` 随版本更新为 `0.4.0`。
 
 ### v0.3.3
 - **修复 VSync 导致的隐藏态 CPU 持续占用**：本地 vendor `gpui-pre-windows 0.3.15` 补丁在无可呈现窗口时暂停 `DwmFlush()` 与隐藏窗口 `RedrawWindow()`，通过 `VsyncWake` 在窗口显示/恢复/重建时立即唤醒，并以 500ms 超时兜底处理 cloak 状态变化；仅对可呈现窗口请求重绘。

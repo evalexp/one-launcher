@@ -16,6 +16,7 @@ use windows::core::{HSTRING, PCWSTR};
 
 pub const WM_TRAYICON: u32 = WM_USER + 100;
 
+pub const ID_TRAY_SETTINGS: usize = 2004;
 pub const ID_TRAY_EDIT_CONFIG: usize = 2001;
 pub const ID_TRAY_RELOAD_CONFIG: usize = 2002;
 pub const ID_TRAY_EXIT: usize = 2003;
@@ -96,10 +97,17 @@ impl TrayIcon {
                 }
             };
 
+            let settings_text = HSTRING::from("设置 (&S)");
             let edit_text = HSTRING::from("编辑配置 (&E)");
             let reload_text = HSTRING::from("重载配置 (&R)");
             let exit_text = HSTRING::from("退出 OneLauncher (&X)");
 
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                ID_TRAY_SETTINGS,
+                PCWSTR(settings_text.as_ptr()),
+            );
             let _ = AppendMenuW(
                 hmenu,
                 MF_STRING,

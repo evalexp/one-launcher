@@ -1,5 +1,6 @@
 pub mod icon_extractor;
 pub mod progress;
+pub mod settings_window;
 pub mod types;
 pub mod window;
 

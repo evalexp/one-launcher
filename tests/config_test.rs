@@ -330,3 +330,54 @@ fn test_template_config_version_matches_package_version() {
         "模板中的 config_version 必须与程序版本（Cargo.toml）保持一致"
     );
 }
+
+#[test]
+fn test_save_writes_values_and_preserves_comments() {
+    let dir = migration_dir("save");
+    let path = dir.join("config.toml");
+    fs::write(&path, LEGACY_CONFIG).unwrap();
+
+    let mgr = ConfigManager::init_at(path.clone()).unwrap();
+    let mut cfg = mgr.get();
+    cfg.general.hotkey = "Ctrl+Alt+Space".to_string();
+    cfg.general.max_results = 15;
+    cfg.appearance.width = 900;
+    cfg.network.proxy = "http://127.0.0.1:7890".to_string();
+    cfg.plugins.get_mut("everything").unwrap().enabled = false;
+
+    mgr.save(&cfg).unwrap();
+
+    let text = fs::read_to_string(&path).unwrap();
+    // 用户注释保留
+    assert!(text.contains("# 用户自己写的头部注释"));
+    assert!(text.contains("# 用户自定义注释：快捷键"));
+    // 值已更新
+    assert!(text.contains("hotkey = \"Ctrl+Alt+Space\""));
+    assert!(text.contains("max_results = 15"));
+    assert!(text.contains("width = 900"));
+    assert!(text.contains("proxy = \"http://127.0.0.1:7890\""));
+    // 插件原有 config 保留，未改动的用户字段保留
+    assert!(text.contains("max_results = 42"));
+    assert!(text.contains("plugin_debounce_ms = 150"));
+
+    let parsed = ConfigManager::read_config_from_file(&path).unwrap();
+    assert_eq!(parsed.general.hotkey, "Ctrl+Alt+Space");
+    assert_eq!(parsed.general.max_results, 15);
+    assert_eq!(parsed.appearance.width, 900);
+    assert_eq!(parsed.network.proxy, "http://127.0.0.1:7890");
+    assert!(!parsed.plugins["everything"].enabled);
+    assert_eq!(
+        parsed.plugins["everything"]
+            .config
+            .get("max_results")
+            .and_then(|v| v.as_integer()),
+        Some(42)
+    );
+
+    // 保存后 reload 得到一致结果
+    let reloaded = mgr.reload().unwrap();
+    assert_eq!(reloaded.general.hotkey, "Ctrl+Alt+Space");
+    assert_eq!(reloaded.general.max_results, 15);
+
+    let _ = fs::remove_dir_all(&dir);
+}

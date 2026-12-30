@@ -4,7 +4,8 @@ use crate::indexer::AppIndexManager;
 use crate::plugin::PluginManager;
 use crate::plugin::model::PluginMenuItem;
 use crate::tray::{
-    ID_TRAY_EDIT_CONFIG, ID_TRAY_EXIT, ID_TRAY_RELOAD_CONFIG, TrayIcon, WM_TRAYICON,
+    ID_TRAY_EDIT_CONFIG, ID_TRAY_EXIT, ID_TRAY_RELOAD_CONFIG, ID_TRAY_SETTINGS, TrayIcon,
+    WM_TRAYICON,
 };
 use crate::ui::icon_extractor::{icon_event_receiver, request_icon, try_get_icon};
 use crate::ui::types::{SearchResultItem, SearchResultKind};
@@ -14,8 +15,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Rgba,
-    ScrollStrategy, Subscription, TitlebarOptions, UniformListScrollHandle, Window,
+    AnyWindowHandle, App, Bounds, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
+    Rgba, ScrollStrategy, Subscription, TitlebarOptions, UniformListScrollHandle, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
     linear_color_stop, linear_gradient, point, px, rgb, size, uniform_list,
 };
@@ -93,11 +94,12 @@ enum UiEvent {
     Hide,
     ReloadConfig,
     EditConfig,
+    OpenSettings,
     Exit,
 }
 
 /// 发送给插件后台 Worker 的任务
-enum PluginWorkerTask {
+pub(crate) enum PluginWorkerTask {
     Query {
         request_id: u64,
         plugin_id: String,
@@ -126,6 +128,11 @@ enum PluginWorkerTask {
     },
     /// 菜单关闭：让插件释放本次注册的闭包
     MenuDismiss { plugin_id: String },
+    /// 卸载指定插件：移除 Context 并释放对应的 DLL 句柄
+    UnloadPlugin {
+        plugin_id: String,
+        reply: async_channel::Sender<(String, Result<(), String>)>,
+    },
 }
 
 /// 插件后台 Worker 返回给 GPUI 主线程的响应
@@ -158,7 +165,12 @@ static REMEMBER_POSITION: AtomicBool = AtomicBool::new(false);
 static LAST_WINDOW_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
 static LAST_SHOWN_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon>>> = OnceLock::new();
+static SETTINGS_WINDOW: OnceLock<Mutex<Option<AnyWindowHandle>>> = OnceLock::new();
 static HOTKEY_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn settings_window_handle() -> &'static Mutex<Option<AnyWindowHandle>> {
+    SETTINGS_WINDOW.get_or_init(|| Mutex::new(None))
+}
 
 fn last_window_pos() -> &'static Mutex<Option<(i32, i32)>> {
     LAST_WINDOW_POS.get_or_init(|| Mutex::new(None))
@@ -175,6 +187,40 @@ fn hotkey_text() -> &'static Mutex<String> {
 fn send_ui_event(event: UiEvent) {
     if let Some(tx) = UI_TX.get() {
         let _ = tx.send_blocking(event);
+    }
+}
+
+/// 供设置窗口保存后触发主窗口重载配置
+pub(crate) fn request_config_reload() {
+    send_ui_event(UiEvent::ReloadConfig);
+}
+
+static HOTKEY_SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// 设置窗口录制快捷键时临时注销全局热键，避免当前热键拦截按键
+pub(crate) fn suspend_global_hotkey() {
+    let tray = TRAY_HWND.load(Ordering::Relaxed);
+    if tray == 0 {
+        return;
+    }
+    unregister_global_hotkey(HWND(tray as *mut _));
+    HOTKEY_SUSPENDED.store(true, Ordering::Relaxed);
+}
+
+/// 录制结束后恢复注册当前生效的全局热键
+pub(crate) fn resume_global_hotkey() {
+    if !HOTKEY_SUSPENDED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let tray = TRAY_HWND.load(Ordering::Relaxed);
+    if tray == 0 {
+        return;
+    }
+    let hotkey = hotkey_text().lock().clone();
+    if !hotkey.is_empty() {
+        if let Err(err) = register_global_hotkey(HWND(tray as *mut _), &hotkey) {
+            warn!("恢复全局热键失败: {}", err);
+        }
     }
 }
 
@@ -411,6 +457,10 @@ impl LauncherView {
                         }
                         PluginWorkerTask::MenuDismiss { plugin_id } => {
                             manager.menu_dismiss(&plugin_id);
+                        }
+                        PluginWorkerTask::UnloadPlugin { plugin_id, reply } => {
+                            let result = manager.unload_plugin(&plugin_id);
+                            let _ = reply.send_blocking((plugin_id, result));
                         }
                     }
                 }
@@ -950,6 +1000,7 @@ impl LauncherView {
                     warn!("打开配置文件失败: {}", err);
                 }
             }
+            UiEvent::OpenSettings => self.open_settings_window(cx),
             UiEvent::Exit => {
                 info!("收到退出指令，正在关闭 OneLauncher...");
                 cx.quit();
@@ -987,6 +1038,46 @@ impl LauncherView {
                 info!("配置与插件重载完成");
             }
             Err(err) => warn!("重载配置失败: {}", err),
+        }
+    }
+
+    /// 打开（或激活已打开的）设置窗口
+    fn open_settings_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = *settings_window_handle().lock() {
+            if handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                })
+                .is_ok()
+            {
+                return;
+            }
+        }
+
+        let config_mgr = self.config_mgr.clone();
+        // 使用插件 Worker 加载后的 name/prefix，避免设置界面重复解析或显示为空
+        let plugin_infos = self.plugin_prefixes.clone();
+        let tx_worker = self.tx_worker.clone();
+        let opened = gpui_kit::open_window(settings_window_options(), cx, |window, cx| {
+            cx.new(|cx| {
+                crate::ui::settings_window::SettingsView::new(
+                    window,
+                    cx,
+                    config_mgr.clone(),
+                    plugin_infos.clone(),
+                    tx_worker.clone(),
+                )
+            })
+        });
+
+        match opened {
+            Ok((handle, view)) => {
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.install_close_guard(window, cx));
+                });
+                *settings_window_handle().lock() = Some(handle);
+            }
+            Err(err) => warn!("打开设置窗口失败: {}", err),
         }
     }
 
@@ -1507,49 +1598,15 @@ fn extract_plugin_prefixes(
             continue;
         }
 
-        let mut prefix = cfg.prefix.clone();
-        let mut name = cfg.name.clone();
-
-        // 若配置文件未显式指定 prefix 或 name，从插件 index.js 的 metadata 声明中解析
-        if prefix.is_empty() || name.is_empty() {
+        // config 未显式指定 name/prefix 时，用隔离 QuickJS Context 执行插件模块读取 metadata
+        let meta = if cfg.prefix.is_empty() || cfg.name.is_empty() {
             let dir = crate::plugin::resolve_plugin_dir(&cfg.get_path(id));
-            let entry = dir.join(&cfg.entry);
-            if let Ok(content) = std::fs::read_to_string(&entry) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if prefix.is_empty() {
-                        if let Some(idx) = trimmed.find("prefix") {
-                            let after = trimmed[idx + "prefix".len()..].trim_start();
-                            if after.starts_with(':') {
-                                let val = after[1..].trim().trim_matches(|c| {
-                                    c == '"' || c == '\'' || c == ',' || c == ' '
-                                });
-                                if !val.is_empty() {
-                                    prefix = val.to_string();
-                                }
-                            }
-                        }
-                    }
-                    if name.is_empty() {
-                        if let Some(idx) = trimmed.find("name") {
-                            let after = trimmed[idx + "name".len()..].trim_start();
-                            if after.starts_with(':') {
-                                let val = after[1..].trim().trim_matches(|c| {
-                                    c == '"' || c == '\'' || c == ',' || c == ' '
-                                });
-                                if !val.is_empty() {
-                                    name = val.to_string();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if name.is_empty() {
-            name = id.clone();
-        }
+            crate::plugin::meta::parse_plugin_metadata(&dir).ok()
+        } else {
+            None
+        };
+        let (name, prefix) =
+            crate::plugin::meta::merge_plugin_info(id, &cfg.name, &cfg.prefix, meta.as_ref());
 
         if !prefix.is_empty() {
             list.push((id.clone(), name, prefix));
@@ -1696,6 +1753,28 @@ fn launcher_window_options() -> WindowOptions {
     }
 }
 
+fn settings_window_options() -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: point(px(160.0), px(100.0)),
+            size: size(px(900.0), px(640.0)),
+        })),
+        titlebar: Some(TitlebarOptions {
+            title: Some("OneLauncher 设置".into()),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
+        focus: true,
+        show: true,
+        kind: WindowKind::Normal,
+        is_resizable: true,
+        is_minimizable: true,
+        window_background: WindowBackgroundAppearance::Opaque,
+        window_min_size: Some(size(px(720.0), px(480.0))),
+        ..Default::default()
+    }
+}
+
 fn setup_tray_host(hotkey: &str) -> Result<(), String> {
     unsafe {
         let hinstance =
@@ -1832,6 +1911,7 @@ unsafe extern "system" fn tray_wndproc(
             WM_COMMAND => {
                 let command = (wparam.0 & 0xFFFF) as usize;
                 match command {
+                    ID_TRAY_SETTINGS => send_ui_event(UiEvent::OpenSettings),
                     ID_TRAY_EDIT_CONFIG => send_ui_event(UiEvent::EditConfig),
                     ID_TRAY_RELOAD_CONFIG => send_ui_event(UiEvent::ReloadConfig),
                     ID_TRAY_EXIT => send_ui_event(UiEvent::Exit),

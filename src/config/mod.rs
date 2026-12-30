@@ -34,12 +34,19 @@ pub struct ConfigManager {
     path: PathBuf,
     current: Arc<RwLock<AppConfig>>,
     pending_migration: Arc<Mutex<Option<MigrationReport>>>,
+    /// 串行化所有对配置文件的读改写，避免保存与插件增删并发互相覆盖
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl ConfigManager {
     /// 初始化配置管理器：自动探测配置文件路径，必要时初始化默认模板，并加载配置
     pub fn init() -> Result<Self, String> {
         let path = Self::detect_config_path();
+        Self::init_at(path)
+    }
+
+    /// 在指定路径初始化配置管理器（自动创建默认模板并执行迁移）
+    pub fn init_at(path: PathBuf) -> Result<Self, String> {
         Self::ensure_file_exists(&path)?;
 
         // 迁移发生在日志系统初始化之前，结果先暂存，由 report_migration 输出
@@ -60,6 +67,7 @@ impl ConfigManager {
             path,
             current: Arc::new(RwLock::new(config)),
             pending_migration: Arc::new(Mutex::new(pending)),
+            write_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -89,6 +97,112 @@ impl ConfigManager {
     /// 获取配置文件在磁盘上的绝对路径
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 将配置写回磁盘（就地更新，保留用户注释与格式）。
+    ///
+    /// 只负责落盘；调用方需随后触发一次重载（`UiEvent::ReloadConfig`）使新配置生效。
+    pub fn save(&self, new_config: &AppConfig) -> Result<(), String> {
+        let _guard = self.write_lock.lock();
+        let content = fs::read_to_string(&self.path)
+            .map_err(|e| format!("读取配置文件失败 ({:?}): {}", self.path, e))?;
+        let mut doc = content
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| format!("解析配置文件失败: {}", e))?;
+
+        let new_text = toml::to_string(new_config).map_err(|e| format!("序列化配置失败: {}", e))?;
+        let new_doc = new_text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| format!("解析新配置失败: {}", e))?;
+
+        apply_values(doc.as_table_mut(), new_doc.as_table());
+
+        if let Some(item) = doc.as_table_mut().get_mut("config_version") {
+            *item = toml_edit::value(migration::CONFIG_VERSION);
+        }
+
+        migration::write_atomic(&self.path, &doc.to_string())?;
+        info!("配置已保存到磁盘: {:?}", self.path);
+        Ok(())
+    }
+
+    /// 新增或更新插件配置段 `[plugins.<id>]`（enabled=true，写入 prefix/name/path）。
+    ///
+    /// 保留已有 `[plugins.<id>.config]` 子表与其他注释；只落盘，调用方随后触发重载。
+    pub fn add_plugin(
+        &self,
+        id: &str,
+        name: &str,
+        prefix: &str,
+        rel_path: &str,
+    ) -> Result<(), String> {
+        let _guard = self.write_lock.lock();
+        let content = fs::read_to_string(&self.path)
+            .map_err(|e| format!("读取配置文件失败 ({:?}): {}", self.path, e))?;
+        let mut doc = content
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| format!("解析配置文件失败: {}", e))?;
+
+        let root = doc.as_table_mut();
+        if !root.contains_key("plugins") {
+            root.insert(
+                "plugins",
+                toml_edit::Item::Table(toml_edit::Table::new()),
+            );
+        }
+        let plugins = root
+            .get_mut("plugins")
+            .and_then(|item| item.as_table_mut())
+            .ok_or_else(|| "配置文件中的 [plugins] 不是表".to_string())?;
+
+        if !plugins.contains_key(id) {
+            let mut table = toml_edit::Table::new();
+            table.insert("enabled", toml_edit::value(true));
+            table.insert("prefix", toml_edit::value(prefix));
+            table.insert("name", toml_edit::value(name));
+            table.insert("path", toml_edit::value(rel_path));
+            plugins.insert(id, toml_edit::Item::Table(table));
+        } else {
+            let table = plugins
+                .get_mut(id)
+                .and_then(|item| item.as_table_mut())
+                .ok_or_else(|| format!("[plugins.{id}] 不是表"))?;
+            table.insert("enabled", toml_edit::value(true));
+            table.insert("prefix", toml_edit::value(prefix));
+            table.insert("name", toml_edit::value(name));
+            table.insert("path", toml_edit::value(rel_path));
+        }
+
+        migration::write_atomic(&self.path, &doc.to_string())?;
+        info!("已写入插件配置 [plugins.{}]", id);
+        Ok(())
+    }
+
+    /// 从配置文件中移除 `[plugins.<id>]` 及其子表（如 `[plugins.<id>.config]`）。
+    pub fn remove_plugin(&self, id: &str) -> Result<(), String> {
+        let _guard = self.write_lock.lock();
+        let content = fs::read_to_string(&self.path)
+            .map_err(|e| format!("读取配置文件失败 ({:?}): {}", self.path, e))?;
+        let mut doc = content
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| format!("解析配置文件失败: {}", e))?;
+
+        if let Some(plugins) = doc
+            .as_table_mut()
+            .get_mut("plugins")
+            .and_then(|item| item.as_table_mut())
+        {
+            plugins.remove(id);
+        }
+
+        migration::write_atomic(&self.path, &doc.to_string())?;
+        info!("已移除插件配置 [plugins.{}]", id);
+        Ok(())
+    }
+
+    /// 插件基础目录（config 同级 plugins，其次 cwd/plugins）
+    pub fn plugins_base_dir(&self) -> PathBuf {
+        crate::plugin::meta::plugins_base_dir(&self.path)
     }
 
     /// 手动从磁盘重新加载最新配置文件并替换当前状态
@@ -205,6 +319,41 @@ fn run_migration(path: &Path) -> Option<MigrationReport> {
         Ok(Some(outcome)) => Some(MigrationReport::Outcome(outcome)),
         Ok(None) => None,
         Err(err) => Some(MigrationReport::Failed(err)),
+    }
+}
+
+/// 把 `src` 文档中的值合并进 `dst`：只更新已有键并保留其注释装饰，
+/// 磁盘上多出的键（用户自定义内容）保持原样。
+fn apply_values(dst: &mut toml_edit::Table, src: &toml_edit::Table) {
+    for (key, src_item) in src.iter() {
+        match dst.get_mut(key) {
+            Some(dst_item) => {
+                if let (Some(dst_table), Some(src_table)) =
+                    (dst_item.as_table_mut(), src_item.as_table())
+                {
+                    apply_values(dst_table, src_table);
+                    continue;
+                }
+                if let (Some(dst_val), Some(src_val)) =
+                    (dst_item.as_value_mut(), src_item.as_value())
+                {
+                    // 保留磁盘原有的注释与空白装饰
+                    let decor = dst_val.decor().clone();
+                    let mut new_val = src_val.clone();
+                    *new_val.decor_mut() = decor;
+                    *dst_val = new_val;
+                } else {
+                    *dst_item = src_item.clone();
+                }
+            }
+            None => {
+                // 空表不写入，避免为未配置的插件凭空生成空配置段
+                if src_item.as_table().is_some_and(|table| table.is_empty()) {
+                    continue;
+                }
+                dst.insert(key, src_item.clone());
+            }
+        }
     }
 }
 

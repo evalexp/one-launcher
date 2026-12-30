@@ -8,6 +8,8 @@ pub mod host_memory;
 pub mod host_process;
 pub mod host_progress;
 pub mod host_vm;
+pub mod install;
+pub mod meta;
 pub mod model;
 
 use crate::config::PluginConfig;
@@ -17,6 +19,7 @@ pub use model::PluginResultItem;
 use rquickjs::{Context, Function, Module, Object, Runtime};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::{error, info, warn};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
@@ -94,17 +97,22 @@ pub struct LoadedPlugin {
     /// 插件专属完全隔离的 QuickJS Context
     pub ctx: Context,
     pub merged_config: HashMap<String, toml::Value>,
-    pub _dyn_libs: LoadedDynamicLibraries,
+    /// 插件加载的动态库句柄（与 PluginManager::dll_map 共享同一份引用）
+    pub _dyn_libs: Arc<LoadedDynamicLibraries>,
 }
 
 pub struct PluginManager {
     pub plugins: Vec<LoadedPlugin>,
+    /// 插件 id → 已加载 DLL 句柄映射表，卸载插件时用于显式释放对应句柄
+    dll_map: HashMap<String, Arc<LoadedDynamicLibraries>>,
     _rt: Runtime,
 }
 
 impl Drop for PluginManager {
     fn drop(&mut self) {
+        // 先释放插件 Context（可能引用 DLL 函数），再释放 DLL 句柄
         self.plugins.clear();
+        self.dll_map.clear();
     }
 }
 
@@ -261,6 +269,7 @@ impl PluginManager {
         }
         let rt = Runtime::new().expect("初始化 QuickJS Runtime 失败");
         let mut loaded = Vec::new();
+        let mut dll_map: HashMap<String, Arc<LoadedDynamicLibraries>> = HashMap::new();
 
         for (id, cfg) in configs {
             if !cfg.enabled {
@@ -324,7 +333,7 @@ impl PluginManager {
                             let def_cfg = meta.get::<_, Object>("default_config").ok();
                             let m_name = meta.get::<_, String>("name").ok();
                             let m_prefix = meta.get::<_, String>("prefix").ok();
-                            (libs, def_cfg, m_name, m_prefix)
+                            (Arc::new(libs), def_cfg, m_name, m_prefix)
                         }
                         Err(_) => {
                             return Err(format!("插件 [{}] 必须导出 metadata 元信息对象", id));
@@ -507,12 +516,15 @@ impl PluginManager {
                     dir: plugin_dir.clone(),
                     ctx: plugin_ctx.clone(),
                     merged_config,
-                    _dyn_libs: dyn_libs,
+                    _dyn_libs: dyn_libs.clone(),
                 })
             });
 
             match load_res {
-                Ok(plugin) => loaded.push(plugin),
+                Ok(plugin) => {
+                    dll_map.insert(plugin.id.clone(), plugin._dyn_libs.clone());
+                    loaded.push(plugin);
+                }
                 Err(err) => {
                     error!("加载插件 [{}] 失败: {}", id, err);
                 }
@@ -522,7 +534,27 @@ impl PluginManager {
         Self {
             _rt: rt,
             plugins: loaded,
+            dll_map,
         }
+    }
+
+    /// 卸载指定插件：移除其 Context 并释放对应的 DLL 句柄。
+    ///
+    /// 先移除 `LoadedPlugin`（释放 QuickJS Context），再从 DLL 映射表移除句柄，
+    /// 保证插件脚本不再引用 DLL 函数后再 `FreeLibrary`。
+    pub fn unload_plugin(&mut self, plugin_id: &str) -> Result<(), String> {
+        let libs = self.dll_map.remove(plugin_id);
+        let plugin = self
+            .plugins
+            .iter()
+            .position(|p| p.id == plugin_id)
+            .map(|idx| self.plugins.remove(idx));
+        if plugin.is_none() && libs.is_none() {
+            return Err(format!("插件 [{}] 未加载", plugin_id));
+        }
+        drop(plugin);
+        drop(libs);
+        Ok(())
     }
 
     /// 匹配输入前缀，按最长前缀优先匹配已注册的插件

@@ -372,7 +372,7 @@ fn prune_backups(path: &Path, keep: usize) {
 }
 
 /// 先写临时文件再改名，避免写入中途失败把配置写坏。
-fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     let tmp = path.with_extension("toml.tmp");
     fs::write(&tmp, content).map_err(|err| format!("写入临时配置失败 ({tmp:?}): {err}"))?;
 

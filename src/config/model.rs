@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// 应用程序全局主配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub general: GeneralConfig,
@@ -28,7 +28,7 @@ impl Default for AppConfig {
 }
 
 /// 常规基础配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     /// 全局呼出/隐藏热键，如 "Alt+Space", "Ctrl+Space", "Win+Space"
@@ -62,7 +62,7 @@ impl Default for GeneralConfig {
 }
 
 /// 外观与尺寸配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceConfig {
     /// 启动器窗口宽度 (像素)
@@ -76,7 +76,7 @@ impl Default for AppearanceConfig {
 }
 
 /// 系统应用扫描与索引配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppsConfig {
     /// 索引的文件扩展名，通常为 lnk (快捷方式), exe (可执行文件), url (网页快捷方式)
@@ -106,7 +106,7 @@ impl Default for AppsConfig {
 }
 
 /// 插件拓展配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -143,7 +143,7 @@ fn default_entry() -> String {
 }
 
 /// 日志记录与排错配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LogConfig {
     /// 日志记录级别: "trace", "debug", "info", "warn", "error", "silent" (默认: "info")
@@ -162,7 +162,7 @@ impl Default for LogConfig {
 }
 
 /// 网络与代理配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkConfig {
     /// 代理服务地址 (支持 http://, https://, socks5:// 协议)

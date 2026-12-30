@@ -26,9 +26,10 @@ Windows 原生启动器：GPUI-Kit 渲染的现代界面 + QuickJS 插件体系�
 - **窗口拖动**：顶部空白条与底部状态栏均可拖动窗口（系统移动循环，支持 Aero Snap）；`[general] remember_position` 控制唤出时居中还是沿用上次拖动位置。
 - **Tab 补全**：选中插件条目后按 `Tab`，输入框补全为 `<prefix> <id>` 并立即重新查询。
 - **插件右键菜单**：插件可实现可选的 `on_rclick` 提供条目级上下文菜单，未实现的插件完全兼容。
-- **插件体系**：内嵌 QuickJS 引擎，支持 JavaScript 插件与声明式 Native C DLL 动态链接绑定；每个插件运行在独立 Context 中。仓库只内置分发用的 `plugin-manager`（`pm:`），其余插件维护在 [one-launcher-plugins](https://github.com/evalexp/one-launcher-plugins) 仓库。
+- **插件体系**：内嵌 QuickJS 引擎，支持 JavaScript 插件与声明式 Native C DLL 动态链接绑定；每个插件运行在独立 Context 中。插件维护在 [one-launcher-plugins](https://github.com/evalexp/one-launcher-plugins) 仓库，可通过设置窗口的插件页从云端地址或本地 `index.js` 安装。
 - **通用原生绑定**：`dynamic_library` 按插件声明的真实签名（整数/浮点/布尔/指针/UTF-16 字符串/`ArrayBuffer`）在运行期通过 `libffi` 构造调用，任意 DLL、任意导出符号均可直接使用；输出缓冲区由 `launcher.memory.alloc` 分配、JS GC 回收。
 - **调试诊断**：插件可调用 `launcher.debug` 读取内存/句柄/线程/QuickJS 运行时指标，并按需导出 minidump 或 JSONL 快照。
+- **设置窗口**：托盘右键「设置」打开可视化配置界面，覆盖通用、外观、应用索引、日志、网络；插件页支持从云端或本地 `index.js` 文件安装、启用/禁用、卸载以及发现并启用本地未配置插件；保存后立即生效，关闭时若有未保存修改会弹窗确认。
 - **配置驱动**：基于 `config.toml`，支持托盘重载；配置文件带 `config_version`，升级时就地补齐新增项并保留用户内容，损坏时自动备份重建。
 
 ## 快速开始
@@ -46,15 +47,15 @@ remember_position = false
 width = 680
 ```
 
-托盘右键可打开配置文件、重载配置或退出程序。
+托盘右键可打开设置窗口、编辑配置文件、重载配置或退出程序。
 
 ## 插件
 
-本仓库只内置 **插件管理器**（`plugins/plugin-manager/`，前缀 `pm:`），负责在线安装、启用/禁用与卸载。其余插件（Clash 控制器、系统管理、计算器、Everything 搜索、TOTP 等）统一维护在：
+本仓库不内置任何插件。插件（Clash 控制器、系统管理、计算器、Everything 搜索、TOTP、调试工具等）统一维护在：
 
 **<https://github.com/evalexp/one-launcher-plugins>**
 
-通过 `pm: install <地址>` 安装，或把插件目录放到 `plugins/<id>/` 后在 `config.toml` 中配置 `[plugins.<id>]` 启用。
+可在托盘设置窗口的「插件」页从云端地址或本地 `index.js` 文件安装，也可把插件目录放到 `plugins/<id>/` 后在 `config.toml` 中配置 `[plugins.<id>]` 启用。
 
 ## 插件开发
 
